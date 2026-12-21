@@ -14,8 +14,10 @@ from typing import Any
 
 VIDEO_EXTENSIONS = {".mkv", ".avi", ".mp4", ".mov", ".wmv", ".ts"}
 TEXT_SUBTITLE_CODECS = {"subrip", "srt", "mov_text", "ass", "ssa", "webvtt", "tx3g"}
-PORTUGUESE_LANGUAGES = {"pt", "pt-br", "pt_pt", "por", "portuguese"}
+PORTUGUESE_LANGUAGES = {"pt", "pt-br", "pt_pt", "pt-pt", "por", "pob", "portuguese"}
 ENGLISH_LANGUAGES = {"en", "en-us", "en-gb", "eng", "english"}
+# Ordem de preferência entre variantes PT quando há várias trilhas no arquivo.
+PORTUGUESE_PRIORITY = ("pt-br", "pob", "pt-pt", "pt_pt", "pt", "por", "portuguese")
 COMMENTARY_TERMS = {"commentary", "comentario", "comentários", "descriptive", "audiodescription", "audio description"}
 LANGUAGE_CODES = {
     "pt": "pt",
@@ -23,12 +25,49 @@ LANGUAGE_CODES = {
     "pt-pt": "pt",
     "pt_pt": "pt",
     "por": "pt",
+    "pob": "pt",
     "portuguese": "pt",
     "en": "en",
     "en-us": "en",
     "en-gb": "en",
     "eng": "en",
     "english": "en",
+}
+# Códigos ISO 639-2/B (ou variantes) → código ISO 639-1 de 2 letras, que o Jellyfin
+# reconhece em sufixos de sidecar via ExternalPathParser/FindLanguageInfo.
+ISO_LANGUAGE_CODES = {
+    "aar": "aa", "abk": "ab", "afr": "af", "aka": "ak", "amh": "am", "ara": "ar",
+    "arg": "an", "asm": "as", "ava": "av", "ave": "ie", "aym": "ay", "aze": "az",
+    "bak": "ba", "bam": "bm", "bel": "be", "ben": "bn", "bih": "bh", "bis": "bi",
+    "bod": "bo", "tib": "bo", "bos": "bs", "bre": "br", "bul": "bg", "cat": "ca",
+    "ces": "cs", "cze": "cs", "cha": "ch", "che": "ce", "chu": "cu", "chv": "cv",
+    "cor": "kw", "cos": "co", "cre": "cr", "cym": "cy", "wel": "cy", "dan": "da",
+    "deu": "de", "ger": "de", "div": "dv", "dzo": "dz", "ell": "el", "gre": "el",
+    "epo": "eo", "est": "et", "ewe": "ee", "fao": "fo", "fas": "fa", "per": "fa",
+    "fij": "fj", "fin": "fi", "fra": "fr", "fre": "fr", "ful": "ff", "gla": "gd",
+    "gle": "ga", "glg": "gl", "glv": "gv", "grn": "gn", "guj": "gu", "hat": "ht",
+    "hau": "ha", "her": "hz", "hin": "hi", "hmo": "ho", "hrv": "hr", "hun": "hu",
+    "hye": "hy", "arm": "hy", "ibo": "ig", "ido": "io", "iii": "ii", "iku": "iu",
+    "ina": "ia", "ind": "id", "ipk": "ik", "isl": "is", "ice": "is", "ita": "it",
+    "jav": "jv", "jpn": "ja", "kal": "kl", "kan": "kn", "kas": "ks", "kat": "ka",
+    "geo": "ka", "kau": "kr", "kaz": "kk", "khm": "km", "kik": "ki", "kin": "rw",
+    "kir": "ky", "kom": "kv", "kon": "kg", "kor": "ko", "kua": "kj", "kur": "ku",
+    "lat": "la", "lav": "lv", "lim": "li", "lin": "ln", "lit": "lt", "ltz": "lb",
+    "lub": "lu", "lug": "lg", "mah": "mh", "mal": "ml", "mar": "mr", "mkd": "mk",
+    "mac": "mk", "mlg": "mg", "mlt": "mt", "mon": "mn", "mri": "mi", "mao": "mi",
+    "msa": "ms", "may": "ms", "mya": "my", "bur": "my", "nau": "na", "nav": "nv",
+    "nbl": "nr", "nde": "nd", "ndo": "ng", "nep": "ne", "nld": "nl", "dut": "nl",
+    "nno": "nn", "nob": "nb", "nor": "no", "nya": "ny", "oci": "oc", "oji": "oj",
+    "ori": "or", "orm": "om", "oss": "os", "pan": "pa", "pli": "pi", "pol": "pl",
+    "pus": "ps", "que": "qu", "roh": "rm", "ron": "ro", "rum": "ro", "run": "rn",
+    "rus": "ru", "sag": "sg", "san": "sa", "sin": "si", "slk": "sk", "slo": "sk",
+    "slv": "sl", "smo": "sm", "sna": "sn", "snd": "sd", "som": "so", "sot": "st",
+    "sqi": "sq", "alb": "sq", "ssw": "ss", "sun": "su", "swa": "sw", "tah": "ty",
+    "tam": "ta", "tat": "tt", "tel": "te", "tgk": "tg", "tgl": "tl", "tha": "th",
+    "tir": "ti", "ton": "to", "tsn": "tn", "tso": "ts", "tuk": "tk", "tur": "tr",
+    "twi": "tw", "uig": "ug", "ukr": "uk", "urd": "ur", "uzb": "uz", "ven": "ve",
+    "vie": "vi", "vol": "vo", "wln": "wa", "wol": "wo", "xho": "xh", "yid": "yi",
+    "yor": "yo", "zha": "za", "zho": "zh", "chi": "zh", "zul": "zu",
 }
 
 
@@ -322,7 +361,17 @@ def stream_language(stream: dict[str, Any]) -> str:
 
 def normalized_language(stream: dict[str, Any]) -> str:
     language = stream_language(stream)
-    return LANGUAGE_CODES.get(language, language if re.fullmatch(r"[a-z]{3}", language) else "und")
+    if language in LANGUAGE_CODES:
+        return LANGUAGE_CODES[language]
+    for part in language.split("-"):
+        mapped = ISO_LANGUAGE_CODES.get(part)
+        if mapped:
+            return mapped
+    if re.fullmatch(r"[a-z]{2}", language):
+        return language
+    if re.fullmatch(r"[a-z]{3}", language):
+        return language
+    return "und"
 
 
 def is_portuguese(stream: dict[str, Any]) -> bool:
@@ -352,15 +401,25 @@ def is_default(stream: dict[str, Any]) -> bool:
     return stream.get("disposition", {}).get("default") == 1
 
 
-def subtitle_suffix(stream: dict[str, Any], is_default_subtitle: bool) -> str:
+def subtitle_suffix(stream: dict[str, Any], *, mark_default: bool = False) -> str:
     language = normalized_language(stream)
-    title = str(stream.get("tags", {}).get("title", ""))
     suffix = f".{language}"
     if is_forced(stream):
         suffix += ".forced"
-    elif is_default_subtitle:
+    elif mark_default:
+        # Convenção do Jellyfin (ExternalPathParser): nome.<lang>.default.srt marca
+        # IsDefault=true, que desempata a seleção automática de legenda.
         suffix += ".default"
     return suffix
+
+
+def select_portuguese_stream(streams: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Escolhe UMA trilha PT pela ordem PORTUGUESE_PRIORITY; empate → primeira no arquivo."""
+    for variant in PORTUGUESE_PRIORITY:
+        for stream in streams:
+            if stream_language(stream) == variant:
+                return stream
+    return None
 
 
 def extract_subtitles(source: Path, destination: Path, base_name: str, streams: list[dict[str, Any]]) -> None:
@@ -370,13 +429,23 @@ def extract_subtitles(source: Path, destination: Path, base_name: str, streams: 
         if str(stream.get("codec_name", "")).lower() in TEXT_SUBTITLE_CODECS
         and (is_portuguese(stream) or is_english(stream) or is_forced(stream))
     ]
-    normal_subtitles = [stream for stream in text_streams if not is_forced(stream)]
-    preferred_default = next((stream for stream in normal_subtitles if is_portuguese(stream)), None)
-    default_subtitle = preferred_default or next((stream for stream in normal_subtitles if is_default(stream)), None)
-    default_subtitle = default_subtitle or (normal_subtitles[0] if normal_subtitles else None)
-
+    # Prioridade PT: extrai só a variante preferida; as demais variantes PT ficam de fora
+    # (não são rejeitadas como inválidas — apenas não duplicadas na saída).
+    pt_candidates = [stream for stream in text_streams if is_portuguese(stream)]
+    if len(pt_candidates) > 1:
+        chosen = select_portuguese_stream(pt_candidates)
+        text_streams = [
+            stream
+            for stream in text_streams
+            if not is_portuguese(stream) or stream is chosen
+        ]
+    # A trilha PT não-forçada recebe a flag .default (receita do guia de legendas PT-BR).
+    pt_main = next(
+        (stream for stream in text_streams if is_portuguese(stream) and not is_forced(stream)),
+        None,
+    )
     for index, stream in enumerate(text_streams):
-        suffix = subtitle_suffix(stream, stream is default_subtitle)
+        suffix = subtitle_suffix(stream, mark_default=stream is pt_main)
         target = destination / f"{base_name}{suffix}.srt"
         if target.exists():
             target = destination / f"{base_name}{suffix}.{index}.srt"
@@ -417,7 +486,10 @@ def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
     if relative_name and relative_name[0] not in "._- ":
         return False
     lowered_name = relative_name.lower()
-    if re.search(r"(?i)(^|[._-])(?:forced|forçada)(?=$|[._-])", lowered_name):
+    if re.search(r"(?i)(^|[._-])(?:forced|forçad[aá])(?=$|[._-])", lowered_name):
+        return True
+    # Sidecars já conformes ao padrão (<nome>.<lang>.default.srt) devem ser preservados.
+    if re.search(r"(?i)(^|[._-])(?:default)(?=$|[._-])", lowered_name):
         return True
     language_tokens = re.findall(
         r"(?i)(?<![a-z])(?:pt(?:[-_][a-z]{2})?|por|portuguese|en(?:[-_][a-z]{2})?|eng|english)(?![a-z])",
