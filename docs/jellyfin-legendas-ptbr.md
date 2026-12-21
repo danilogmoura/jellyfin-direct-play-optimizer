@@ -204,6 +204,46 @@ Com isso, forçadas de idiomas diferentes produzem nomes diferentes (`ja.forced`
 
 ---
 
+## 🔄 Sincronização temporal de legendas (`sync_subtitles.py`)
+
+Para legendar **dessincronizada** (offset global ou diferença de FPS), o repo inclui um
+processador em lote baseado no **ffsubsync** — o mesmo motor que o Bazarr usa na etapa de
+sincronização pós-download. Ele analisa o áudio do vídeo (detecção de fala) e reescreve os
+timestamps do `.srt` sidecar para casarem com o vídeo.
+
+Executar **no host de preparação (Windows)**, não no servidor: precisa de Python + ffmpeg, e
+decodifica o áudio de cada vídeo (rápido, mas é trabalho de CPU).
+
+```powershell
+pip install ffsubsync          # requer ffmpeg no PATH
+
+# 1. Ver o que seria sincronizado (não altera nada):
+python sync_subtitles.py "D:\jellyfin\media" --dry-run
+
+# 2. Aplicar só PT/EN:
+python sync_subtitles.py "D:\jellyfin\media" --langs pt,en
+
+# 3. Casos difíceis (drift grande / framerate incomum / cortes no meio):
+python sync_subtitles.py "D:\jellyfin\media" --max-offset-seconds 300 --gss
+python sync_subtitles.py "D:\jellyfin\media" --split-penalty 10   # breaks no meio do arquivo
+```
+
+Comportamento:
+
+- Percorre recursivamente a raiz, pareando cada vídeo com seus sidecars `.<lang>...*.srt`
+  (inclui `.pt.default.srt`, `.ja.forced.srt`, `filme.srt` sem idioma); ignora backups próprios.
+- Cada legenda sincronizada substitui a original **no mesmo nome** (a convenção do Jellyfin é
+  mantida); a versão antiga fica salva como `nome.synced.AAAAMMDD_HHMMSS.srt`.
+- `--workers N` paraleliza vídeos; relatório final em `subtitle_sync_report.txt` na raiz.
+- Falha em uma legenda não toca no arquivo original (ffsubsync escreve em temp primeiro).
+
+Limitações do ffsubsync (da doc oficial): corrige **offset global + framerate**; não conserta
+cortes/removimentos *no meio* do conteúdo com um único deslocamento — para isso tente
+`--split-penalty` (alinhamento piecewise experimental). Legenda de outro release/edit pode não
+pontuar bem; nesse caso a única saída é baixar a versão correta.
+
+---
+
 ## ✅ Receita final
 
 > Gere sempre **`nome.pt.default.srt`** em **UTF-8**.

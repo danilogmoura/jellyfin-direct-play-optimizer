@@ -1,0 +1,216 @@
+"""Batch subtitle synchronization with ffsubsync for the Jellyfin library.
+
+For every video file that has one or more external sidecar .srt subtitles, run
+ffsubsync against the video and rewrite the sidecar in place (a timestamped
+backup is kept next to it). Designed to run on a machine with ffmpeg + Python
+(the preparation host), not on the streaming server.
+
+Usage (Windows / PowerShell):
+    pip install ffsubsync
+    python sync_subtitles.py "D:\\jellyfin\\media" --dry-run
+    python sync_subtitles.py "D:\\jellyfin\\media" --langs pt,en --workers 2
+
+Exit codes: 0 ok, 1 fatal error, 2 finished with per-file failures (see report).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime as dt
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+
+VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".ts", ".m4v", ".webm"}
+SUBTITLE_EXTENSION = ".srt"
+# Sidecar pattern: <video basename>.<lang>[.<flag>...].srt (Jellyfin ExternalPathParser).
+SIDECAR_SUFFIX_RE = re.compile(r"^\..*\.srt$", re.IGNORECASE)
+BACKUP_SUFFIX_RE = re.compile(r"\.synced\.\d{8}_\d{6}$", re.IGNORECASE)
+
+_print_lock = threading.Lock()
+
+
+def log(message: str) -> None:
+    with _print_lock:
+        print(message, flush=True)
+
+
+def find_ffsubsync() -> list[str] | None:
+    """Return the command prefix for ffsubsync, or None if unavailable."""
+    exe = shutil.which("ffsubsync") or shutil.which("ffs")
+    if exe:
+        return [exe]
+    probe = subprocess.run(
+        [sys.executable, "-m", "ffsubsync", "--version"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode == 0:
+        return [sys.executable, "-m", "ffsubsync"]
+    return None
+
+
+def parse_sidecar_language(name_without_ext: str) -> str | None:
+    """Extract the language token from a sidecar stem like 'Movie (2025).pt.default'.
+
+    Scans tokens right-to-left, skipping flags and numeric dedup suffixes; stops at any
+    token that looks like part of the file name (digits/spaces) instead of a language.
+    """
+    parts = [part for part in name_without_ext.split(".") if part]
+    for part in reversed(parts):
+        lowered = part.lower()
+        if lowered in {"forced", "default", "foreign", "sdh", "cc", "hi"}:
+            continue
+        if re.fullmatch(r"\d+", lowered):  # numeric dedup suffix (.7)
+            continue
+        if re.fullmatch(r"[a-z]{2,3}(-[a-z]{2})?", lowered):
+            return lowered
+        return None  # title/name fragment — no reliable language token
+    return None
+
+
+def collect_pairs(root: Path, langs: set[str] | None) -> list[tuple[Path, list[Path]]]:
+    """Map each video to its sidecar subtitle files under root."""
+    pairs: list[tuple[Path, list[Path]]] = []
+    for video in sorted(root.rglob("*")):
+        if not video.is_file() or video.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        candidates = list(video.parent.glob(video.stem + ".*" + SUBTITLE_EXTENSION))
+        plain = video.with_suffix(SUBTITLE_EXTENSION)
+        if plain.is_file():
+            candidates.append(plain)
+        sidecars: list[Path] = []
+        for candidate in candidates:
+            relative = candidate.name[len(video.stem):]
+            if not (SIDECAR_SUFFIX_RE.match(relative) or relative.lower() == SUBTITLE_EXTENSION):
+                continue
+            if BACKUP_SUFFIX_RE.search(candidate.stem):
+                continue  # skip our own backups
+            language = parse_sidecar_language(candidate.stem[len(video.stem):].strip("."))
+            if langs is not None:
+                base = (language or "").split("-")[0]
+                if base not in langs:
+                    continue
+            sidecars.append(candidate)
+        if sidecars:
+            pairs.append((video, sidecars))
+    return pairs
+
+
+def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extra_args: list[str]) -> tuple[Path, Path, str, str]:
+    label = f"{subtitle.name}"
+    if dry_run:
+        return video, subtitle, "would-sync", ""
+    temp = subtitle.with_name(subtitle.name + ".ffstmp")
+    command = [*ffs, "-i", str(subtitle), "-s", str(video), "-o", str(temp), *extra_args]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode != 0 or not temp.is_file() or temp.stat().st_size == 0:
+        temp.unlink(missing_ok=True)
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        return video, subtitle, "failed", detail[-1] if detail else f"exit {result.returncode}"
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup = subtitle.with_name(f"{subtitle.stem}.synced.{stamp}{subtitle.suffix}")
+    subtitle.replace(backup)
+    temp.replace(subtitle)
+    return video, subtitle, "synced", backup.name
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Synchronize sidecar .srt subtitles with ffsubsync.")
+    parser.add_argument("path", help="Root directory of the media library")
+    parser.add_argument("--langs", default="", help="Comma-separated language filter (e.g. pt,en). Default: all sidecars.")
+    parser.add_argument("--dry-run", action="store_true", help="List what would be synchronized without running ffsubsync")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel videos to process (default 1)")
+    parser.add_argument("--max-offset-seconds", type=int, default=0, help="Pass --max-offset-seconds N to ffsubsync (0 = tool default 60)")
+    parser.add_argument("--no-fix-framerate", action="store_true", help="Assume identical video/subtitle framerates")
+    parser.add_argument("--gss", action="store_true", help="Golden-section search for the framerate ratio")
+    parser.add_argument("--split-penalty", nargs="?", const="", default=None, metavar="SECONDS", help="Enable piecewise sync for mid-file breaks (optional overlap seconds, ~4-20 typical)")
+    args = parser.parse_args()
+
+    root = Path(args.path).resolve()
+    if not root.is_dir():
+        parser.error(f"Directory does not exist: {root}")
+
+    langs: set[str] | None = None
+    if args.langs:
+        langs = {token.strip().lower() for token in args.langs.split(",") if token.strip()}
+
+    extra: list[str] = []
+    if args.max_offset_seconds > 0:
+        extra += ["--max-offset-seconds", str(args.max_offset_seconds)]
+    if args.no_fix_framerate:
+        extra.append("--no-fix-framerate")
+    if args.gss:
+        extra.append("--gss")
+    if args.split_penalty is not None:
+        extra.append("--split-penalty")
+        if args.split_penalty != "":
+            extra.append(args.split_penalty)
+
+    ffs: list[str] | None = None
+    if not args.dry_run:
+        ffs = find_ffsubsync()
+        if ffs is None:
+            log("ffsubsync not found. Install it with: pip install ffsubsync")
+            log("(it also requires ffmpeg on PATH)")
+            return 1
+        log(f"Using ffsubsync: {' '.join(ffs)}")
+
+    pairs = collect_pairs(root, langs)
+    total_subs = sum(len(sidecars) for _, sidecars in pairs)
+    if not pairs:
+        log(f"No video with sidecar subtitles found under: {root}")
+        return 0
+    log(f"Found {len(pairs)} video(s) with {total_subs} sidecar subtitle(s) under {root}")
+    if args.dry_run:
+        log("Dry-run mode: nothing will be changed.")
+
+    synced = failed = skipped = 0
+    failures: list[Path] = []
+    report_lines: list[str] = [f"# Subtitle sync report - {dt.datetime.now():%Y-%m-%d %H:%M:%S}", f"Root: {root}", ""]
+
+    def handle(result: tuple[Path, Path, str, str]) -> None:
+        nonlocal synced, failed, skipped
+        video, subtitle, status, detail = result
+        line = f"[{status}] {subtitle}"
+        if detail:
+            line += f"  ({detail})"
+        log(line)
+        report_lines.append(line)
+        if status == "synced":
+            synced += 1
+        elif status == "failed":
+            failed += 1
+            failures.append(subtitle)
+        else:
+            skipped += 1
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futures = []
+        for video, sidecars in pairs:
+            for subtitle in sidecars:
+                assert ffs is not None or args.dry_run
+                futures.append(pool.submit(sync_one, ffs or [], video, subtitle, dry_run=args.dry_run, extra_args=extra))
+        for future in concurrent.futures.as_completed(futures):
+            handle(future.result())
+
+    report_path = root / "subtitle_sync_report.txt"
+    report_lines += ["", f"synced: {synced}  failed: {failed}  listed(dry-run): {skipped}"]
+    report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+    log(f"\nReport written to: {report_path}")
+    if failures:
+        log("Failed subtitles (re-run after fixing, originals are untouched):")
+        for path in failures[:20]:
+            log(f"  - {path}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
