@@ -103,7 +103,8 @@ class SyncOneCommandTests(unittest.TestCase):
             out = Path(command[command.index("-o") + 1])
             # ffsubsync real recusa saída sem extensão .srt (NotImplementedError: format)
             self.assertEqual(out.suffix.lower(), ".srt", "temp output must end in .srt")
-            out.write_text("synced", encoding="utf-8")
+            # transformação PURA (offset +2s) — passa na verificação de sync_one
+            out.write_text("1\n00:00:03,000 --> 00:00:05,000\nsynced\n", encoding="utf-8")
             return FakeCompleted()
 
         orig = ss.subprocess.run
@@ -114,7 +115,7 @@ class SyncOneCommandTests(unittest.TestCase):
             video = tmp / "movie [x265].mp4"
             video.write_bytes(b"x")
             subtitle = tmp / "movie [x265].pt.default.srt"
-            subtitle.write_text("original", encoding="utf-8")
+            subtitle.write_text("1\n00:00:01,000 --> 00:00:03,000\noriginal\n", encoding="utf-8")
             result = ss.sync_one(["ffsubsync"], video, subtitle, dry_run=False, extra_args=[])
             command = calls[0]
             self.assertNotIn("-s", command)
@@ -123,7 +124,7 @@ class SyncOneCommandTests(unittest.TestCase):
             self.assertIn("-o", command)
             status = result[2]
             self.assertEqual(status, "synced")
-            self.assertEqual(subtitle.read_text(encoding="utf-8"), "synced")
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "1\n00:00:03,000 --> 00:00:05,000\nsynced\n")
         finally:
             ss.subprocess.run = orig
 
@@ -147,6 +148,84 @@ class SyncOneCommandTests(unittest.TestCase):
             self.assertEqual(detail, "alignment failed")
             self.assertEqual(subtitle.read_text(encoding="utf-8"), "keepme")
             self.assertFalse(any(tmp.iterdir().__iter__() and p.name.endswith(".ffstmp") for p in tmp.iterdir()))
+        finally:
+            ss.subprocess.run = orig
+
+
+class VerifySyncTransformTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _srt(self, name: str, pairs: list[tuple[float, float]]) -> Path:
+        lines = []
+        for index, (start, end) in enumerate(pairs, start=1):
+            def stamp(value: float) -> str:
+                millis = round(value * 1000)
+                return "%02d:%02d:%02d,%03d" % (millis // 3_600_000, millis // 60_000 % 60, millis // 1000 % 60, millis % 1000)
+            lines.append(f"{index}\n{stamp(start)} --> {stamp(end)}\ntexto {index}\n")
+        path = self.tmp / name
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    def test_pure_offset_passes(self):
+        base = [(1.0, 3.0), (10.0, 12.0), (60.0, 62.0)]
+        shifted = [(s + 0.5, e + 0.5) for s, e in base]
+        ok, info = ss.verify_sync_transform(self._srt("a.srt", base), self._srt("b.srt", shifted))
+        self.assertTrue(ok, info)
+        self.assertIn("+0.500", info)
+
+    def test_linear_scale_passes(self):
+        base = [(10.0, 12.0), (100.0, 102.0), (1000.0, 1002.0)]
+        scaled = [(s * 1.0417, e * 1.0417) for s, e in base]
+        ok, info = ss.verify_sync_transform(self._srt("a.srt", base), self._srt("b.srt", scaled))
+        self.assertTrue(ok, info)
+
+    def test_count_change_fails(self):
+        base = [(1.0, 3.0), (10.0, 12.0)]
+        broken = [(1.0, 3.0)]
+        ok, info = ss.verify_sync_transform(self._srt("a.srt", base), self._srt("b.srt", broken))
+        self.assertFalse(ok)
+        self.assertIn("contagem", info)
+
+    def test_nonlinear_scramble_fails(self):
+        base = [(1.0, 3.0), (10.0, 12.0), (60.0, 62.0), (120.0, 122.0)]
+        scrambled = [(1.0, 3.0), (30.0, 12.0), (60.0, 62.0), (900.0, 122.0)]
+        ok, _ = ss.verify_sync_transform(self._srt("a.srt", base), self._srt("b.srt", scrambled))
+        self.assertFalse(ok)
+
+
+class SyncOneVerificationTests(unittest.TestCase):
+    def test_sync_one_rejects_non_pure_transform(self):
+        # ffsubsync fake que embaralha horários -> sync_one deve falhar e manter original.
+        def fake_run(command, **kwargs):
+            out = Path(command[command.index("-o") + 1])
+            out.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\ntexto 1\n\n"
+                "2\n00:09:31,000 --> 00:00:02,000\ntexto 2\n\n"
+                "3\n00:01:00,000 --> 00:01:02,000\ntexto 3\n",
+                encoding="utf-8",
+            )
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        orig = ss.subprocess.run
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        try:
+            ss.subprocess.run = fake_run
+            video = tmp / "m.mp4"
+            video.write_bytes(b"x")
+            subtitle = tmp / "m.pt.default.srt"
+            subtitle.write_text(
+                "1\n00:00:01,000 --> 00:00:03,000\ntexto 1\n\n"
+                "2\n00:00:10,000 --> 00:00:12,000\ntexto 2\n\n"
+                "3\n00:01:00,000 --> 00:01:02,000\ntexto 3\n",
+                encoding="utf-8",
+            )
+            _, _, status, detail = ss.sync_one(["ffsubsync"], video, subtitle, dry_run=False, extra_args=[])
+            self.assertEqual(status, "failed")
+            self.assertIn("transformação pura", detail)
+            self.assertIn("00:00:10,000", subtitle.read_text(encoding="utf-8"))  # original intacto
         finally:
             ss.subprocess.run = orig
 

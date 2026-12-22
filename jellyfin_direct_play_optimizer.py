@@ -649,26 +649,44 @@ def sync_destination_subtitles(
     """
     if sync_tool is None:
         return [], []
+    import sync_subtitles as subtitle_sync
+
     synced: list[str] = []
     failed: list[str] = []
     for sidecar in sorted(destination.glob(_escape_glob(base_name) + "*.srt")):
         if not sidecar.is_file() or sidecar.stat().st_size == 0:
             continue
+        snapshot = sidecar.read_bytes()  # pré-sync, para auditar a transformação
         # CLI do ffsubsync: -i <srt> [flags] <referência-posicional> (vídeo). Não existe -s.
         command = [*sync_tool, "-i", str(sidecar), "--overwrite-input", str(source)]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode == 0:
-            print(f"  -> Subtitle synchronized with ffsubsync: {sidecar.name}")
-            synced.append(sidecar.name)
-            if video_log is not None:
-                write_log(video_log, f"Subtitle synchronized: {sidecar.name}")
-        else:
+        if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip().splitlines()
             reason = detail[-1] if detail else "unknown error"
             print(f"  -> Subtitle sync failed for {sidecar.name} (kept unsynced): {reason}")
             failed.append(sidecar.name)
             if video_log is not None:
                 write_log(video_log, f"Subtitle sync FAILED (kept unsynced): {sidecar.name}: {reason}")
+            continue
+        import tempfile as _tempfile
+        with _tempfile.NamedTemporaryFile("wb", suffix=".before.srt", delete=False) as handle:
+            handle.write(snapshot)
+            before_path = Path(handle.name)
+        try:
+            ok, info = subtitle_sync.verify_sync_transform(before_path, sidecar)
+        finally:
+            before_path.unlink(missing_ok=True)
+        if not ok:
+            sidecar.write_bytes(snapshot)  # transformação anormal -> reverter
+            print(f"  -> Subtitle sync REJECTED for {sidecar.name} (reverted): {info}")
+            failed.append(sidecar.name)
+            if video_log is not None:
+                write_log(video_log, f"Subtitle sync REJECTED (not a pure transform, reverted): {sidecar.name}: {info}")
+            continue
+        print(f"  -> Subtitle synchronized with ffsubsync: {sidecar.name} ({info})")
+        synced.append(sidecar.name)
+        if video_log is not None:
+            write_log(video_log, f"Subtitle synchronized: {sidecar.name} ({info})")
     if video_log is not None and (synced or failed):
         write_log(video_log, f"Subtitle sync summary: {len(synced)} ok, {len(failed)} failed")
     if root_log is not None and failed:

@@ -124,6 +124,52 @@ def collect_pairs(root: Path, langs: set[str] | None) -> list[tuple[Path, list[P
     return pairs
 
 
+TIMING_RE = re.compile(r"(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})")
+
+
+def _parse_time(value: str) -> float:
+    hours, minutes, rest = value.split(":")
+    seconds, millis = rest.split(",")
+    return int(hours) * 3600 + int(minutes) * 60 + int(seconds) + int(millis) / 1000.0
+
+
+def read_timings(path: Path) -> list[tuple[float, float]]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return [(_parse_time(match.group(1)), _parse_time(match.group(2))) for match in TIMING_RE.finditer(text)]
+
+
+def verify_sync_transform(original: Path, synced: Path) -> tuple[bool, str]:
+    """Confere que o sync foi uma transformação pura dos horários.
+
+    Regras: mesma contagem de entradas; cada par (início,fim) deve ser deslocado por um
+    offset global OU por uma escala linear (offset+framerate), com resíduo ≤ 50 ms — é o
+    que o ffsubsync produz. Divergência estrutural indica sync errado/arquivado corrompido.
+    """
+    before = read_timings(original)
+    after = read_timings(synced)
+    if not before or not after:
+        return False, "sem timestamps legíveis em um dos arquivos"
+    if len(before) != len(after):
+        return False, f"contagem de entradas mudou: {len(before)} -> {len(after)}"
+    # Ajuste linear início: after = scale*before + offset (mínimos quadrados em 2 pontos extremos).
+    starts_b = [pair[0] for pair in before]
+    starts_a = [pair[0] for pair in after]
+    first_b, last_b = starts_b[0], starts_b[-1]
+    first_a, last_a = starts_a[0], starts_a[-1]
+    if abs(last_b - first_b) < 1.0:
+        scale = 1.0
+        offset = first_a - first_b
+    else:
+        scale = (last_a - first_a) / (last_b - first_b)
+        offset = first_a - scale * first_b
+    worst = 0.0
+    for (b_start, b_end), (a_start, a_end) in zip(zip(starts_b, [p[1] for p in before]), zip(starts_a, [p[1] for p in after])):
+        worst = max(worst, abs(a_start - (scale * b_start + offset)), abs(a_end - (scale * b_end + offset)))
+    if worst > 0.05:
+        return False, f"resíduo máximo {worst*1000:.0f} ms acima de 50 ms — não é transformação pura"
+    return True, f"offset {offset:+.3f}s, escala {scale:.5f}, resíduo {worst*1000:.0f}ms"
+
+
 def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extra_args: list[str]) -> tuple[Path, Path, str, str]:
     label = f"{subtitle.name}"
     if dry_run:
@@ -137,11 +183,15 @@ def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extr
         temp.unlink(missing_ok=True)
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         return video, subtitle, "failed", detail[-1] if detail else f"exit {result.returncode}"
+    ok, info = verify_sync_transform(subtitle, temp)
+    if not ok:
+        temp.unlink(missing_ok=True)
+        return video, subtitle, "failed", f"sync não é transformação pura: {info}"
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     backup = subtitle.with_name(f"{subtitle.stem}.synced.{stamp}{subtitle.suffix}")
     subtitle.replace(backup)
     temp.replace(subtitle)
-    return video, subtitle, "synced", backup.name
+    return video, subtitle, "synced", f"{backup.name} ({info})"
 
 
 def main() -> int:
