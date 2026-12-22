@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jellyfin-direct-play-optimizer"
+version = "1.0.0"
+description = "Prepare video libraries for Jellyfin Direct Play (remux/copy/re-encode, subtitle policy, ffsubsync)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+# Sem dependências de runtime: stdlib + ffmpeg/ffprobe no PATH (externos por design).
+
+[project.scripts]
+jellyfin-dpo = "jellyfin_direct_play_optimizer:main"
+jellyfin-sync-subs = "sync_subtitles:main"
+
+[tool.setuptools]
+py-modules = ["jellyfin_direct_play_optimizer", "sync_subtitles"]
