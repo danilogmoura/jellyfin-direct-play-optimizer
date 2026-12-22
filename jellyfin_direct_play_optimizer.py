@@ -76,7 +76,8 @@ RETRYABLE_OUTCOMES = {"failed", "rejected"}
 DIRECT_PLAY_AUDIO_PROFILES = {"lc", ""}
 # O servidor entrega a mídia por um link físico de ~100 Mbps (~95 Mbps úteis). Acima deste
 # teto, o navegador pede downmix/downscale e o Jellyfin transcodifica em CPU ARM sem aceleração.
-# 12 Mbps dá margem larga para direct play remoto sem tocar no servidor.
+# Default conservador: 12 Mbps (ajustável com --max-bitrate-mbps). A preparação pode demorar
+# quanto precisar no host — a regra é o servidor nunca processar vídeo.
 MAX_DIRECT_PLAY_BITRATE_BPS = 12_000_000
 IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 AUDIT_CONDITION_LABELS = {
@@ -1144,7 +1145,17 @@ def main() -> int:
              "source video. Tool is located via FFSUBSYNC_PATH / FFSUBSYNC_DIR / PATH; "
              "if not found, extraction continues without synchronization.",
     )
+    parser.add_argument(
+        "--max-bitrate-mbps",
+        type=float,
+        default=12.0,
+        help="Bitrate ceiling in Mbps for the copy/remux path (default: 12). Files above it are "
+             "re-encoded on the preparation host so the server never transcodes for bandwidth.",
+    )
     args = parser.parse_args()
+    if args.max_bitrate_mbps > 0:
+        global MAX_DIRECT_PLAY_BITRATE_BPS
+        MAX_DIRECT_PLAY_BITRATE_BPS = int(args.max_bitrate_mbps * 1_000_000)
     if not 0 <= args.crf <= 51:
         parser.error("--crf must be between 0 and 51")
 
