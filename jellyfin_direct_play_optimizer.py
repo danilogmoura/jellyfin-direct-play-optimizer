@@ -457,6 +457,66 @@ def select_portuguese_stream(streams: list[dict[str, Any]]) -> dict[str, Any] | 
     return None
 
 
+SIDECAR_FLAGS = {"forced", "forcada", "forçada", "foreign", "default", "sdh", "cc", "hi"}
+
+
+def _escape_glob(text: str) -> str:
+    return text.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+
+
+def parse_sidecar_name(name: str, base_name: str) -> tuple[str | None, bool] | None:
+    """Interpreta o sufixo de um sidecar no padrão do Jellyfin (ExternalPathParser).
+
+    Retorna (idioma_normalizado_ou_None, é_forced) ou None se o nome não pertence ao vídeo.
+    Aceita qualquer variante reconhecível (.pt, .pt-BR, .por, .pob, .eng, .en-US, .ja…);
+    numerais de dedup (.7) são ignorados; fragmentos de título viram idioma None.
+    """
+    if not is_allowed_subtitle_name(name, base_name):
+        return None
+    relative = Path(name).stem[len(base_name):].strip("._- ").lower()
+    tokens = [token for token in re.split(r"[._]", relative) if token]
+    language: str | None = None
+    forced = False
+    for token in reversed(tokens):
+        lowered = token.lower()
+        if "-" in lowered:  # variante completa: pt-br, en-us...
+            base_token = lowered.split("-")[0]
+            if base_token in LANGUAGE_CODES or re.fullmatch(r"[a-z]{2}", base_token):
+                language = LANGUAGE_CODES.get(lowered) or LANGUAGE_CODES.get(base_token) or base_token
+                break
+        if lowered in {"forced", "forcada", "forçada", "foreign"}:
+            forced = True
+            continue
+        if lowered in {"default", "sdh", "cc"} or re.fullmatch(r"\d+", lowered):
+            continue
+        normalized = LANGUAGE_CODES.get(lowered) or LANGUAGE_CODES.get(lowered.replace("-", "_"))
+        if normalized:
+            language = normalized
+        elif re.fullmatch(r"[a-z]{2,3}", lowered):
+            language = ISO_LANGUAGE_CODES.get(lowered, lowered)
+        break
+    return language, forced
+
+
+def sidecar_priority_token(name: str, base_name: str) -> int:
+    """Rank de variantes PT de um sidecar (menor = melhor); -1 quando não é PT."""
+    parsed = parse_sidecar_name(name, base_name)
+    if parsed is None:
+        return -1
+    stem_relative = Path(name).stem[len(base_name):].strip("._- ").lower()
+    for token in reversed([token for token in re.split(r"[._]", stem_relative) if token]):
+        if token in SIDECAR_FLAGS or re.fullmatch(r"\d+", token):
+            continue
+        variant = token.replace("_", "-")
+        if variant in PORTUGUESE_PRIORITY:
+            return PORTUGUESE_PRIORITY.index(variant)
+        base_variant = variant.split("-")[0]
+        if "-" in variant and base_variant == "pt":
+            return PORTUGUESE_PRIORITY.index(variant) if variant in PORTUGUESE_PRIORITY else 4
+        return -1
+    return -1
+
+
 def extract_subtitles(
     source: Path,
     destination: Path,
@@ -528,39 +588,51 @@ def copy_external_subtitles(
     base_name: str,
     covered_languages: set[str],
 ) -> None:
-    """Copia sidecars aceitos para o destino (a pasta fonte permanece intacta).
+    """Copia para o destino UM sidecar PT e UM EN (se existirem e o embed não cobriu),
+    renomeando para o padrão Jellyfin (<base>.pt.default.srt / <base>.en.srt).
 
-    Precedência: se existe trilha embutida extraída para o mesmo idioma (PT/EN), o
-    sidecar daquele idioma é IGNORADO — a versão do vídeo é a fonte de verdade. Sem
-    equivalente embutido (inclusive quando a embutida era PGS/imagem e não pôde ser
-    extraída), o arquivo do disco é usado.
+    Precedência: trilha embutida extraída vence sidecar do mesmo idioma. Entre sidecars
+    do mesmo idioma vale a mesma ordem de variantes das embutidas (pt-br > pt-pt > pt >
+    por > portuguese). Forçadas são sempre copiadas com o idioma real normalizado.
+    A pasta fonte permanece intacta.
     """
-    for subtitle in sorted(source.parent.glob(f"{base_name}*.srt")):
-        if not is_allowed_subtitle_name(subtitle.name, base_name):
+    candidates: dict[str, list[tuple[int, Path]]] = {"pt": [], "en": []}
+    forced_files: list[Path] = []
+    other_files: list[Path] = []
+    for subtitle in sorted(source.parent.glob(_escape_glob(base_name) + "*.srt")):
+        parsed = parse_sidecar_name(subtitle.name, base_name)
+        if parsed is None:
             continue
-        relative = subtitle.stem[len(base_name):].strip("._- ").lower()
-        tokens = [token for token in re.split(r"[._-]", relative) if token]
-        language: str | None = None
-        forced = False
-        for token in reversed(tokens):
-            if token in {"forced", "forcada", "forçada", "foreign"}:
-                forced = True
-                continue
-            if token in {"default", "sdh", "cc", "hi"}:
-                continue
-            if re.fullmatch(r"\d+", token):
-                continue
-            if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?|[a-z]{3}", token):
-                language = LANGUAGE_CODES.get(token, token if re.fullmatch(r"[a-z]{2}", token) else None)
-            break
-        if not forced and language in covered_languages:
-            print(f"  -> Keeping embedded subtitle over sidecar: {subtitle.name}")
+        language, forced = parsed
+        if forced:
+            forced_files.append(subtitle)
+        elif language in candidates:
+            priority = sidecar_priority_token(subtitle.name, base_name)
+            candidates[language].append((-1 if priority < 0 else priority, subtitle))
+        else:
+            other_files.append(subtitle)
+
+    for language, ranked in candidates.items():
+        if language in covered_languages:
+            print(f"  -> Keeping embedded {language} subtitle over sidecars")
             continue
+        if not ranked:
+            continue
+        ranked.sort(key=lambda item: (item[0], str(item[1])))
+        _, winner = ranked[0]
+        suffix = f".{language}.default" if language == "pt" else f".{language}"
+        target = destination / f"{base_name}{suffix}.srt"
+        if not target.exists():
+            shutil.copy2(winner, target)
+            print(f"  -> Copied external subtitle: {winner.name} -> {target.name}")
+        for _, loser in ranked[1:]:
+            print(f"  -> Skipped duplicate {loser.name} (kept {winner.name})")
+
+    for subtitle in forced_files + other_files:
         target = destination / subtitle.name
-        if target.exists():
-            continue
-        shutil.copy2(subtitle, target)
-        print(f"  -> Copied external subtitle: {subtitle.name}")
+        if not target.exists():
+            shutil.copy2(subtitle, target)
+            print(f"  -> Copied external subtitle: {subtitle.name}")
 
 
 def sync_destination_subtitles(
@@ -579,7 +651,7 @@ def sync_destination_subtitles(
         return [], []
     synced: list[str] = []
     failed: list[str] = []
-    for sidecar in sorted(destination.glob(f"{base_name}*.srt")):
+    for sidecar in sorted(destination.glob(_escape_glob(base_name) + "*.srt")):
         if not sidecar.is_file() or sidecar.stat().st_size == 0:
             continue
         command = [*sync_tool, "-i", str(sidecar), "-s", str(source), "--overwrite-input"]
@@ -615,11 +687,24 @@ def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
     # Sidecars já conformes ao padrão (<nome>.<lang>.default.srt) devem ser preservados.
     if re.search(r"(?i)(^|[._-])(?:default)(?=$|[._-])", lowered_name):
         return True
+    # Qualquer token que pareça código de idioma ISO (2-3 letras, variante opcional) ou
+    # flag reconhecida pelo Jellyfin qualifica o sidecar — não apenas PT/EN.
     language_tokens = re.findall(
-        r"(?i)(?<![a-z])(?:pt(?:[-_][a-z]{2})?|por|portuguese|en(?:[-_][a-z]{2})?|eng|english)(?![a-z])",
+        r"(?<![a-z])(?:[a-z]{2}(?:[-_][a-z]{2})?|[a-z]{3})(?![a-z])",
         relative_name,
     )
-    return bool(language_tokens)
+    known_flags = {"forced", "forcada", "forçada", "foreign", "sdh", "cc"}
+    for token in language_tokens:
+        if token == "srt":  # a própria extensão não é idioma
+            continue
+        if token in known_flags:
+            return True
+        base_token = token.split("-")[0].split("_")[0]
+        if base_token in LANGUAGE_CODES or re.fullmatch(r"[a-z]{2}|[a-z]{3}", base_token):
+            # exige que o token inteiro pareça idioma (2-3 letras), não fragmento de título
+            if re.fullmatch(r"[a-z]{2,3}|[a-z]{2}[-_][a-z]{2}", token):
+                return True
+    return False
 
 
 def build_video_args(video: dict[str, Any], crf: int, source: Path, encoder: str = "libx264") -> list[str]:

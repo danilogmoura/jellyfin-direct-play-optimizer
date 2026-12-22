@@ -147,9 +147,9 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         self.dest = self.tmp / "out"
         self.dest.mkdir()
 
-    def _sidecar(self, name: str) -> Path:
+    def _sidecar(self, name: str, content: str = "x") -> Path:
         path = self.tmp / name
-        path.write_text("x", encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
         return path
 
     def test_embedded_wins_and_sidecar_stays_in_source(self):
@@ -174,6 +174,52 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         self._sidecar("movie.otherlang.srt")
         opt.copy_external_subtitles(self.source, self.dest, "movie", set())
         self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_office_space_scenario_two_pt_sidecars_no_embed(self):
+        # Reproduz Office Space: PT embutida inexistente (só PGS eng), dois sidecars PT.
+        self._sidecar("movie [x265].pt-BR.srt", "BR")
+        self._sidecar("movie [x265].pt.srt", "PT")
+        base = "movie [x265]"
+        video = self.tmp / f"{base}.mkv"
+        video.write_bytes(b"x")
+        opt.copy_external_subtitles(video, self.dest, base, set())
+        produced = sorted(p.name for p in self.dest.iterdir())
+        self.assertEqual(produced, [f"{base}.pt.default.srt"])  # pt-br vence e é renomeado
+        winner = self.dest / f"{base}.pt.default.srt"
+        self.assertEqual(winner.read_text(encoding="utf-8"), "BR")  # conteúdo do .pt-BR
+
+    def test_en_sidecar_copied_and_renamed_standard(self):
+        self._sidecar("movie.eng.srt")
+        opt.copy_external_subtitles(self.source, self.dest, "movie", {"pt"})
+        self.assertTrue((self.dest / "movie.en.srt").is_file())
+
+    def test_embedded_en_blocks_en_sidecars_only(self):
+        self._sidecar("movie.en.srt")
+        self._sidecar("movie.pt.srt")
+        opt.copy_external_subtitles(self.source, self.dest, "movie", {"en"})
+        self.assertFalse((self.dest / "movie.en.srt").exists())
+        self.assertTrue((self.dest / "movie.pt.default.srt").is_file())
+
+
+class ParseSidecarNameTests(unittest.TestCase):
+    def test_variants(self):
+        cases = {
+            "movie.pt.srt": ("pt", False),
+            "movie.pt-BR.srt": ("pt", False),
+            "movie.pob.srt": ("pt", False),
+            "movie.eng.srt": ("en", False),
+            "movie.ja.forced.srt": ("ja", True),
+            "movie.pt.7.srt": ("pt", False),
+            "movie.hi.srt": ("hi", False),  # Hindi, não SDH — comportamento do Jellyfin
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(opt.parse_sidecar_name(name, "movie"), expected)
+
+    def test_priority_token(self):
+        self.assertEqual(opt.sidecar_priority_token("movie.pt-BR.srt", "movie"), 0)
+        self.assertEqual(opt.sidecar_priority_token("movie.pt.srt", "movie"), 4)
+        self.assertEqual(opt.sidecar_priority_token("movie.en.srt", "movie"), -1)
 
 
 class SyncDestinationSubtitlesTests(unittest.TestCase):
