@@ -74,6 +74,10 @@ ISO_LANGUAGE_CODES = {
 DIRECT_PLAY_VIDEO_PROFILES = {"baseline", "constrained baseline", "main", "high"}
 RETRYABLE_OUTCOMES = {"failed", "rejected"}
 DIRECT_PLAY_AUDIO_PROFILES = {"lc", ""}
+# O servidor entrega a mídia por um link físico de ~100 Mbps (~95 Mbps úteis). Acima deste
+# teto, o navegador pede downmix/downscale e o Jellyfin transcodifica em CPU ARM sem aceleração.
+# 12 Mbps dá margem larga para direct play remoto sem tocar no servidor.
+MAX_DIRECT_PLAY_BITRATE_BPS = 12_000_000
 IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 AUDIT_CONDITION_LABELS = {
     "container": "container outside MP4 (a remux solves it)",
@@ -92,6 +96,7 @@ AUDIT_CONDITION_LABELS = {
     "audio_sample_rate": "audio sample rate other than 48 kHz",
     "audio_profile": "HE-AAC audio (profile other than LC)",
     "image_subtitles": "image-based subtitles (PGS/VobSub)",
+    "high_bitrate": "bitrate above the delivery link ceiling (re-encode caps it)",
 }
 AUDIT_MAX_EXAMPLES = 10
 
@@ -319,9 +324,27 @@ def validate_output(output: Path) -> tuple[bool, list[str]]:
     return not problems, problems
 
 
+def estimate_bitrate_bps(probe: dict[str, Any]) -> float:
+    format_info = probe.get("format", {})
+    try:
+        declared = float(format_info.get("bit_rate", 0) or 0)
+    except (TypeError, ValueError):
+        declared = 0.0
+    if declared > 0:
+        return declared
+    try:
+        size = float(format_info.get("size", 0) or 0)
+        duration = parse_duration(format_info.get("duration"))
+    except (TypeError, ValueError):
+        return 0.0
+    return size * 8 / duration if duration > 0 else 0.0
+
+
 def is_remux_compatible(probe: dict[str, Any], video: dict[str, Any], audio_streams: list[dict[str, Any]]) -> bool:
     format_name = str(probe.get("format", {}).get("format_name", "")).lower()
     if "mp4" not in format_name or not is_video_copy_compatible(video):
+        return False
+    if estimate_bitrate_bps(probe) > MAX_DIRECT_PLAY_BITRATE_BPS:
         return False
     return all(
         str(stream.get("codec_name", "")).lower() == "aac"
@@ -332,9 +355,15 @@ def is_remux_compatible(probe: dict[str, Any], video: dict[str, Any], audio_stre
     )
 
 
-def is_video_copy_compatible(video: dict[str, Any]) -> bool:
+def is_video_copy_compatible(video: dict[str, Any], probe: dict[str, Any] | None = None) -> bool:
     profile = str(video.get("profile", "")).lower()
     level = int(video.get("level", 0) or 0)
+    try:
+        video_bitrate = float(video.get("bit_rate", 0) or 0)
+    except (TypeError, ValueError):
+        video_bitrate = 0.0
+    if not video_bitrate and probe is not None:
+        video_bitrate = estimate_bitrate_bps(probe)
     return (
         str(video.get("codec_name", "")).lower() == "h264"
         and profile in DIRECT_PLAY_VIDEO_PROFILES
@@ -342,6 +371,7 @@ def is_video_copy_compatible(video: dict[str, Any]) -> bool:
         and str(video.get("pix_fmt", "")).lower() == "yuv420p"
         and int(video.get("width", 0)) <= 1920
         and int(video.get("height", 0)) <= 1080
+        and video_bitrate <= MAX_DIRECT_PLAY_BITRATE_BPS
         and not is_hdr(video)
         and not is_interlaced(video)
         and not is_variable_frame_rate(video)
@@ -351,7 +381,11 @@ def is_video_copy_compatible(video: dict[str, Any]) -> bool:
 
 
 def is_animation(source: Path) -> bool:
-    return any(term in str(source).lower() for term in ("anime", "dragon_ball", "cartoon", "animacao", "desenho"))
+    lowered = str(source).lower()
+    # Pastas de biblioteca (animes/) contam tanto quanto o nome do arquivo.
+    if any(part in lowered for part in ("/animes/", "\\animes\\")):
+        return True
+    return any(term in lowered for term in ("anime", "dragon_ball", "cartoon", "animacao", "animação", "desenho"))
 
 
 def stream_language(stream: dict[str, Any]) -> str:
@@ -776,7 +810,7 @@ def process_file(
         mode = "full re-encode"
     elif is_remux_compatible(probe, video, audio):
         mode = "remux"
-    elif is_video_copy_compatible(video):
+    elif is_video_copy_compatible(video, probe):
         mode = "copy video + convert audio"
     else:
         mode = "full re-encode"
@@ -976,6 +1010,9 @@ def audit_conditions(
     if any(str(stream.get("codec_name", "")).lower() in IMAGE_SUBTITLE_CODECS for stream in subtitle_streams):
         conditions.append("image_subtitles")
 
+    if estimate_bitrate_bps(probe) > MAX_DIRECT_PLAY_BITRATE_BPS:
+        conditions.append("high_bitrate")
+
     unique: list[str] = []
     for condition in conditions:
         if condition not in unique:
@@ -986,7 +1023,7 @@ def audit_conditions(
 def audit_decision(probe: dict[str, Any], video: dict[str, Any], audio_streams: list[dict[str, Any]]) -> str:
     if is_remux_compatible(probe, video, audio_streams):
         return "nothing (already compatible)"
-    if is_video_copy_compatible(video):
+    if is_video_copy_compatible(video, probe):
         return "copy video + convert audio"
     return "full re-encode"
 
