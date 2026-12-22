@@ -207,25 +207,54 @@ Com isso, forçadas de idiomas diferentes produzem nomes diferentes (`ja.forced`
 ## 🔄 Sincronização temporal de legendas (`sync_subtitles.py`)
 
 Para legendar **dessincronizada** (offset global ou diferença de FPS), o repo inclui um
-processador em lote baseado no **ffsubsync** — o mesmo motor que o Bazarr usa na etapa de
+processador baseado no **ffsubsync** — o mesmo motor que o Bazarr usa na etapa de
 sincronização pós-download. Ele analisa o áudio do vídeo (detecção de fala) e reescreve os
 timestamps do `.srt` sidecar para casarem com o vídeo.
 
-Executar **no host de preparação (Windows)**, não no servidor: precisa de Python + ffmpeg, e
-decodifica o áudio de cada vídeo (rápido, mas é trabalho de CPU).
+Executar **no host de preparação**, não no servidor: precisa de ffmpeg no PATH, e decodifica
+o áudio de cada vídeo (rápido, mas é trabalho de CPU).
+
+### Onde está o ffsubsync (sem caminhos fixos)
+
+Os scripts localizam o binário nesta ordem, sempre por ambiente — nada é hardcoded:
+
+1. `FFSUBSYNC_PATH` — caminho exato do executável;
+2. `FFSUBSYNC_DIR` — pasta contendo `ffsubsync.exe` / `ffs.exe`;
+3. `ffsubsync` / `ffs` no PATH;
+4. módulo Python (`pip install ffsubsync`).
+
+Para instalar o binário portátil da release oficial em `tools/ffsubsync/` (Windows/Linux/macOS,
+com verificação SHA-256):
 
 ```powershell
-pip install ffsubsync          # requer ffmpeg no PATH
+python scripts/setup_ffsubsync.py
+# depois aponte, conforme ele imprimirir, ex.:
+$env:FFSUBSYNC_PATH = "<repo>\tools\ffsubsync\bin\ffsubsync.exe"
+```
 
+### Durante o processamento do optimizer (recomendado)
+
+A sincronização roda **dentro do pipeline**: ao extrair as legendas de um vídeo, o optimizer
+já alinha cada sidecar contra o próprio arquivo de origem (mesmo conteúdo, referência mais
+fiável que o MP4 re-codificado). Falha de sync não interrompe a conversão — a legenda fica
+como extraída.
+
+```powershell
+python jellyfin_direct_play_optimizer.py <raiz-da-midia> --sync-subtitles
+```
+
+### Em lote, sobre uma biblioteca já pronta
+
+```powershell
 # 1. Ver o que seria sincronizado (não altera nada):
-python sync_subtitles.py "D:\jellyfin\media" --dry-run
+python sync_subtitles.py <raiz-da-midia> --dry-run
 
 # 2. Aplicar só PT/EN:
-python sync_subtitles.py "D:\jellyfin\media" --langs pt,en
+python sync_subtitles.py <raiz-da-midia> --langs pt,en
 
 # 3. Casos difíceis (drift grande / framerate incomum / cortes no meio):
-python sync_subtitles.py "D:\jellyfin\media" --max-offset-seconds 300 --gss
-python sync_subtitles.py "D:\jellyfin\media" --split-penalty 10   # breaks no meio do arquivo
+python sync_subtitles.py <raiz-da-midia> --max-offset-seconds 300 --gss
+python sync_subtitles.py <raiz-da-midia> --split-penalty 10   # breaks no meio do arquivo
 ```
 
 Comportamento:

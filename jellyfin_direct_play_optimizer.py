@@ -422,7 +422,14 @@ def select_portuguese_stream(streams: list[dict[str, Any]]) -> dict[str, Any] | 
     return None
 
 
-def extract_subtitles(source: Path, destination: Path, base_name: str, streams: list[dict[str, Any]]) -> None:
+def extract_subtitles(
+    source: Path,
+    destination: Path,
+    base_name: str,
+    streams: list[dict[str, Any]],
+    *,
+    sync_tool: list[str] | None = None,
+) -> None:
     text_streams = [
         stream
         for stream in streams
@@ -468,6 +475,19 @@ def extract_subtitles(source: Path, destination: Path, base_name: str, streams: 
             str(target),
         ]
         subprocess.run(command, check=False)
+        if sync_tool is not None and target.is_file() and target.stat().st_size > 0:
+            # ffsubsync aligns the sidecar to the SOURCE video's audio (same content as the
+            # output). Reference must be a file path; failures keep the unsynced extraction.
+            sync_command = [*sync_tool, "-i", str(target), "-s", str(source), "--overwrite-input"]
+            result = subprocess.run(sync_command, capture_output=True, text=True, check=False)
+            if result.returncode == 0:
+                print(f"  -> Subtitle synchronized with ffsubsync: {target.name}")
+            else:
+                detail = (result.stderr or result.stdout or "").strip().splitlines()
+                print(
+                    f"  -> Subtitle sync failed for {target.name} (kept unsynced): "
+                    f"{detail[-1] if detail else 'unknown error'}"
+                )
 
 
 def copy_external_subtitles(source: Path, destination: Path, base_name: str) -> None:
@@ -702,6 +722,7 @@ def process_file(
     decision_counts: dict[str, int] | None = None,
     overwrite: bool = False,
     encoder: str = "libx264",
+    sync_tool: list[str] | None = None,
 ) -> str:
     relative_parent = source.parent.relative_to(root)
     destination = root / "DirectPlay" / relative_parent
@@ -772,7 +793,7 @@ def process_file(
         return "analyzed"
 
     destination.mkdir(parents=True, exist_ok=True)
-    extract_subtitles(source, destination, base_name, subtitles)
+    extract_subtitles(source, destination, base_name, subtitles, sync_tool=sync_tool)
     copy_external_subtitles(source, destination, base_name)
 
     if mode == "remux":
@@ -1079,6 +1100,13 @@ def main() -> int:
         default="libx264",
         help="Video encoder: libx264 (CPU, default) or nvenc (GPU)",
     )
+    parser.add_argument(
+        "--sync-subtitles",
+        action="store_true",
+        help="After extracting sidecar subtitles, align them with ffsubsync against the "
+             "source video. Tool is located via FFSUBSYNC_PATH / FFSUBSYNC_DIR / PATH; "
+             "if not found, extraction continues without synchronization.",
+    )
     args = parser.parse_args()
     if not 0 <= args.crf <= 51:
         parser.error("--crf must be between 0 and 51")
@@ -1105,6 +1133,20 @@ def main() -> int:
         print(f"Destination root folder: {output_root}")
     if args.encoder == "nvenc":
         print("Video encoder: nvenc (GPU)")
+
+    sync_tool: list[str] | None = None
+    if args.sync_subtitles:
+        import sync_subtitles as subtitle_sync
+
+        sync_tool = subtitle_sync.find_ffsubsync()
+        if sync_tool is None:
+            print(
+                "WARNING: --sync-subtitles requested but ffsubsync was not found "
+                "(checked FFSUBSYNC_PATH, FFSUBSYNC_DIR, PATH and the Python module). "
+                "Subtitles will be extracted without synchronization."
+            )
+        else:
+            print(f"Subtitle synchronization enabled via: {' '.join(sync_tool)}")
     print()
 
     failure_log = root / "directplay_failures.txt"
@@ -1155,6 +1197,7 @@ def main() -> int:
             decision_counts=decision_counts,
             overwrite=args.overwrite,
             encoder=args.encoder,
+            sync_tool=sync_tool,
         )
         outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
         if outcome in RETRYABLE_OUTCOMES:

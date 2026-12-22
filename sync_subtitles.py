@@ -1,14 +1,20 @@
-"""Batch subtitle synchronization with ffsubsync for the Jellyfin library.
+"""Subtitle synchronization with ffsubsync for the Jellyfin library.
 
-For every video file that has one or more external sidecar .srt subtitles, run
-ffsubsync against the video and rewrite the sidecar in place (a timestamped
-backup is kept next to it). Designed to run on a machine with ffmpeg + Python
-(the preparation host), not on the streaming server.
+Runs ffsubsync against sidecar .srt subtitles so their timestamps match the video
+(a timestamped backup of the original is kept next to it). The optimizer calls this
+automatically during processing; it can also be run standalone over a library folder.
 
-Usage (Windows / PowerShell):
-    pip install ffsubsync
-    python sync_subtitles.py "D:\\jellyfin\\media" --dry-run
-    python sync_subtitles.py "D:\\jellyfin\\media" --langs pt,en --workers 2
+No fixed paths: the ffsubsync executable is discovered in this order:
+  1. FFSUBSYNC_PATH environment variable (full path to the binary);
+  2. FFSUBSYNC_DIR environment variable (directory containing ffsubsync.exe / ffs.exe);
+  3. ffsubsync or ffs on PATH;
+  4. Python module 'python -m ffsubsync' (pip install ffsubsync).
+The portable release build works too: download windows-x86_64.zip from
+https://github.com/smacke/ffsubsync/releases, unzip anywhere and set FFSUBSYNC_PATH.
+
+Standalone usage:
+    python sync_subtitles.py <media-root> --dry-run
+    python sync_subtitles.py <media-root> --langs pt,en --workers 2
 
 Exit codes: 0 ok, 1 fatal error, 2 finished with per-file failures (see report).
 """
@@ -18,13 +24,13 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any
 
 
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".ts", ".m4v", ".webm"}
@@ -42,17 +48,31 @@ def log(message: str) -> None:
 
 
 def find_ffsubsync() -> list[str] | None:
-    """Return the command prefix for ffsubsync, or None if unavailable."""
-    exe = shutil.which("ffsubsync") or shutil.which("ffs")
-    if exe:
-        return [exe]
-    probe = subprocess.run(
-        [sys.executable, "-m", "ffsubsync", "--version"],
-        capture_output=True,
-        check=False,
-    )
-    if probe.returncode == 0:
-        return [sys.executable, "-m", "ffsubsync"]
+    """Return the command prefix for ffsubsync, or None if unavailable.
+
+    Environment-driven only — no hardcoded locations: FFSUBSYNC_PATH (exact binary),
+    FFSUBSYNC_DIR (folder to search), then PATH, then the installed Python module.
+    """
+    candidates: list[list[str]] = []
+    env_path = os.environ.get("FFSUBSYNC_PATH", "").strip()
+    if env_path:
+        candidates.append([env_path])
+    env_dir = os.environ.get("FFSUBSYNC_DIR", "").strip()
+    if env_dir:
+        directory = Path(env_dir)
+        for name in ("ffsubsync.exe", "ffs.exe", "ffsubsync", "ffs"):
+            executable = directory / name
+            if executable.is_file():
+                candidates.append([str(executable)])
+    for name in ("ffsubsync", "ffs"):
+        found = shutil.which(name)
+        if found:
+            candidates.append([found])
+    candidates.append([sys.executable, "-m", "ffsubsync"])
+    for command in candidates:
+        probe = subprocess.run(command + ["--version"], capture_output=True, check=False)
+        if probe.returncode == 0:
+            return command
     return None
 
 
