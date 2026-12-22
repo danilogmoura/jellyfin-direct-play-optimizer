@@ -150,20 +150,31 @@ Regras implementadas no script, ao converter um vídeo:
 3. **Inglês:** se existir trilha EN de texto (`en`, `en-us`, `en-gb`, `eng`), ela também é
    extraída como **`.en.srt`**, em adição ao PT (não no lugar dele). Sem `.default` — fica
    como opção secundária.
-4. **Forçadas são sempre extraídas**, mesmo em idioma que não seja PT nem EN — mas há um
-   defeito no sufixo quando o idioma é estrangeiro (detalhes na subseção abaixo).
-5. **Flag `.default`: emitida na trilha PT principal.** A PT não-forçada sai como
+4. **Precedência embutida × sidecar (regra do projeto):** quando o vídeo tem trilha de texto
+   PT/EN **e** existe arquivo `.srt` do mesmo idioma na pasta de origem, vale a **extraída do
+   vídeo**; o sidecar daquele idioma é ignorado (fica onde está). Para idiomas sem equivalente
+   embutido extraível — inclusive quando a embutida era PGS/imagem — o **arquivo do disco é
+   usado e MOVIDO** para `DirectPlay/` junto do vídeo (a pasta fonte fica sem ele; nada mais é
+   copiado). Sidecars forçados ou de idioma extra sempre são movidos.
+5. **Forçadas são sempre extraídas**, mesmo em idioma que não seja PT nem EN, com o código ISO
+   real no nome (`ja.forced`, `ko.forced`…) via `ISO_LANGUAGE_CODES` — nunca mais `und`.
+6. **Flag `.default`: emitida na trilha PT principal.** A PT não-forçada sai como
    `nome.pt.default.srt`; forçadas mantêm `.forced` (têm precedência no nome). Sidecars
-   existentes com `default` no nome são preservados por `copy_external_subtitles`.
-6. **Colisão de nomes:** se dois arquivos gerariam o mesmo destino, o segundo ganha sufixo
+   existentes com `default` no nome são aceitos pela política de movimento.
+7. **Sincronização centralizada:** toda legenda que pousa no destino — extraída do vídeo ou
+   movida do disco — é sincronizada **uma única vez** pelo ffsubsync contra o vídeo-fonte, após
+   a conversão bem-sucedida (`sync_destination_subtitles`). Falha de sync em uma legenda não
+   interrompe nada: ela fica como está.
+8. **Colisão de nomes:** se dois arquivos gerariam o mesmo destino, o segundo ganha sufixo
    numérico (`.pt.srt` → `.pt.1.srt`) — por isso existem casos como `.pt.7.srt` no acervo.
    Números não são reconhecidos como flag nem idioma; o Jellyfin os trata como título vazio,
    então o idioma continua funcionando. Com os códigos ISO reais nas forçadas, colisões entre
    idiomas diferentes deixam de ocorrer.
 
-> Estado: itens 1–6 implementados no script e validados por oráculo em 2026-12-21 — inclusive
+> Estado: itens 1–8 implementados no script e validados por oráculo em 2026-12-21 — inclusive
 > a escolha PT única por prioridade (`pt-br → pt-pt → pt → por → portuguese`, definida em
-> `PORTUGUESE_PRIORITY`).
+> `PORTUGUESE_PRIORITY`), a precedência embed > sidecar com movimento do arquivo, e a sync
+> unificada no destino.
 
 ### ⚠️ Caso específico: legendas `.forced` de idioma estrangeiro
 

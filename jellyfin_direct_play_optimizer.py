@@ -462,9 +462,13 @@ def extract_subtitles(
     destination: Path,
     base_name: str,
     streams: list[dict[str, Any]],
-    *,
-    sync_tool: list[str] | None = None,
-) -> None:
+) -> set[str]:
+    """Extrai as trilhas de texto PT/EN/forced para o destino.
+
+    Retorna os idiomas cobertos por extração ("pt"/"en"), que têm precedência sobre
+    sidecars do disco no mesmo idioma. A sincronização NÃO acontece aqui — ela é feita
+    uma única vez sobre todos os sidecars do destino (sync_destination_subtitles).
+    """
     text_streams = [
         stream
         for stream in streams
@@ -486,6 +490,7 @@ def extract_subtitles(
         (stream for stream in text_streams if is_portuguese(stream) and not is_forced(stream)),
         None,
     )
+    covered_languages: set[str] = set()
     for index, stream in enumerate(text_streams):
         suffix = subtitle_suffix(stream, mark_default=stream is pt_main)
         target = destination / f"{base_name}{suffix}.srt"
@@ -510,28 +515,77 @@ def extract_subtitles(
             str(target),
         ]
         subprocess.run(command, check=False)
-        if sync_tool is not None and target.is_file() and target.stat().st_size > 0:
-            # ffsubsync aligns the sidecar to the SOURCE video's audio (same content as the
-            # output). Reference must be a file path; failures keep the unsynced extraction.
-            sync_command = [*sync_tool, "-i", str(target), "-s", str(source), "--overwrite-input"]
-            result = subprocess.run(sync_command, capture_output=True, text=True, check=False)
-            if result.returncode == 0:
-                print(f"  -> Subtitle synchronized with ffsubsync: {target.name}")
-            else:
-                detail = (result.stderr or result.stdout or "").strip().splitlines()
-                print(
-                    f"  -> Subtitle sync failed for {target.name} (kept unsynced): "
-                    f"{detail[-1] if detail else 'unknown error'}"
-                )
+        if target.is_file() and target.stat().st_size > 0 and not is_forced(stream):
+            normalized = normalized_language(stream)
+            if normalized in {"pt", "en"}:
+                covered_languages.add(normalized)
+    return covered_languages
 
 
-def copy_external_subtitles(source: Path, destination: Path, base_name: str) -> None:
-    for subtitle in source.parent.glob(f"{base_name}*.srt"):
+def move_external_subtitles(
+    source: Path,
+    destination: Path,
+    base_name: str,
+    covered_languages: set[str],
+) -> None:
+    """Move sidecars aceitos para o destino (a pasta fonte fica sem eles).
+
+    Precedência: se existe trilha embutida extraída para o mesmo idioma (PT/EN), o
+    sidecar daquele idioma é IGNORADO — a versão do vídeo é a fonte de verdade. Sem
+    equivalente embutido (inclusive quando a embutida era PGS/imagem e não pôde ser
+    extraída), o arquivo do disco é usado. Sidecar com idioma não reconhecido
+    (ex.: filme.srt) é tratado como PT quando não há PT embutido.
+    """
+    for subtitle in sorted(source.parent.glob(f"{base_name}*.srt")):
         if not is_allowed_subtitle_name(subtitle.name, base_name):
             continue
+        relative = subtitle.stem[len(base_name):].strip("._- ").lower()
+        tokens = [token for token in re.split(r"[._-]", relative) if token]
+        language: str | None = None
+        forced = False
+        for token in reversed(tokens):
+            if token in {"forced", "forcada", "forçada", "foreign"}:
+                forced = True
+                continue
+            if token in {"default", "sdh", "cc", "hi"}:
+                continue
+            if re.fullmatch(r"\d+", token):
+                continue
+            if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?|[a-z]{3}", token):
+                language = LANGUAGE_CODES.get(token, token if re.fullmatch(r"[a-z]{2}", token) else None)
+            break
+        if not forced and language in covered_languages:
+            print(f"  -> Keeping embedded subtitle over sidecar: {subtitle.name}")
+            continue
         target = destination / subtitle.name
-        if not target.exists():
-            shutil.copy2(subtitle, target)
+        if target.exists():
+            continue
+        shutil.move(str(subtitle), str(target))
+        print(f"  -> Moved external subtitle: {subtitle.name}")
+
+
+def sync_destination_subtitles(
+    destination: Path,
+    base_name: str,
+    source: Path,
+    sync_tool: list[str] | None,
+) -> None:
+    """Sincroniza TODO sidecar pousado no destino (extraído ou movido), contra o vídeo-fonte."""
+    if sync_tool is None:
+        return
+    for sidecar in sorted(destination.glob(f"{base_name}*.srt")):
+        if not sidecar.is_file() or sidecar.stat().st_size == 0:
+            continue
+        command = [*sync_tool, "-i", str(sidecar), "-s", str(source), "--overwrite-input"]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            print(f"  -> Subtitle synchronized with ffsubsync: {sidecar.name}")
+        else:
+            detail = (result.stderr or result.stdout or "").strip().splitlines()
+            print(
+                f"  -> Subtitle sync failed for {sidecar.name} (kept unsynced): "
+                f"{detail[-1] if detail else 'unknown error'}"
+            )
 
 
 def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
@@ -828,8 +882,8 @@ def process_file(
         return "analyzed"
 
     destination.mkdir(parents=True, exist_ok=True)
-    extract_subtitles(source, destination, base_name, subtitles, sync_tool=sync_tool)
-    copy_external_subtitles(source, destination, base_name)
+    covered_languages = extract_subtitles(source, destination, base_name, subtitles)
+    move_external_subtitles(source, destination, base_name, covered_languages)
 
     if mode == "remux":
         print("  -> Video/audio already compatible; doing a fast REMUX...")
@@ -953,6 +1007,9 @@ def process_file(
         return "rejected"
 
     temporary.replace(output)
+    # Toda legenda que pousou no destino (extraída do vídeo ou movida do disco) é
+    # sincronizada aqui, uma única vez, contra o vídeo-fonte.
+    sync_destination_subtitles(destination, base_name, source, sync_tool)
     print(f"Success -> {output}")
     write_log(video_log, f"Success: {output}")
     write_log(root_log, f"Success: {output}")
