@@ -204,17 +204,25 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
 class ParseSidecarNameTests(unittest.TestCase):
     def test_variants(self):
         cases = {
+            "movie.srt": ("pt", False),          # sem idioma = PT por convenção
             "movie.pt.srt": ("pt", False),
             "movie.pt-BR.srt": ("pt", False),
             "movie.pob.srt": ("pt", False),
             "movie.eng.srt": ("en", False),
-            "movie.ja.forced.srt": ("ja", True),
-            "movie.pt.7.srt": ("pt", False),
-            "movie.hi.srt": ("hi", False),  # Hindi, não SDH — comportamento do Jellyfin
+            "movie.en-US.srt": ("en", False),
+            "movie.pt.forced.srt": ("pt", True),
+            "movie.pt-BR.hi.srt": ("pt", False),  # hi após idioma = SDH, não Hindi
         }
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(opt.parse_sidecar_name(name, "movie"), expected)
+
+    def test_other_languages_rejected(self):
+        for name in ("movie.ja.srt", "movie.es.srt", "movie.otherlang.srt"):
+            with self.subTest(name=name):
+                self.assertIsNone(opt.parse_sidecar_name(name, "movie"))
+        # forçada de idioma estrangeiro ainda é aceita como forced (sem idioma útil)
+        self.assertEqual(opt.parse_sidecar_name("movie.ja.forced.srt", "movie"), (None, True))
 
     def test_priority_token(self):
         self.assertEqual(opt.sidecar_priority_token("movie.pt-BR.srt", "movie"), 0)
