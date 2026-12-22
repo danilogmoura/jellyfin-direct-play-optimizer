@@ -62,7 +62,7 @@ ISO_LANGUAGE_CODES = {
     "pus": "ps", "que": "qu", "roh": "rm", "ron": "ro", "rum": "ro", "run": "rn",
     "rus": "ru", "sag": "sg", "san": "sa", "sin": "si", "slk": "sk", "slo": "sk",
     "slv": "sl", "smo": "sm", "sna": "sn", "snd": "sd", "som": "so", "sot": "st",
-    "sqi": "sq", "alb": "sq", "ssw": "ss", "sun": "su", "swa": "sw", "tah": "ty",
+    "spa": "es", "sqi": "sq", "alb": "sq", "ssw": "ss", "sun": "su", "swa": "sw", "tah": "ty",
     "tam": "ta", "tat": "tt", "tel": "te", "tgk": "tg", "tgl": "tl", "tha": "th",
     "tir": "ti", "ton": "to", "tsn": "tn", "tso": "ts", "tuk": "tk", "tur": "tr",
     "twi": "tw", "uig": "ug", "ukr": "uk", "urd": "ur", "uzb": "uz", "ven": "ve",
