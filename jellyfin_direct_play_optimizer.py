@@ -1140,10 +1140,12 @@ def main() -> int:
     )
     parser.add_argument(
         "--sync-subtitles",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="After extracting sidecar subtitles, align them with ffsubsync against the "
-             "source video. Tool is located via FFSUBSYNC_PATH / FFSUBSYNC_DIR / PATH; "
-             "if not found, extraction continues without synchronization.",
+             "source video (default: on). Tool is located via FFSUBSYNC_PATH / FFSUBSYNC_DIR "
+             "/ PATH; if not found, extraction continues without synchronization. "
+             "Use --no-sync-subtitles to skip it entirely.",
     )
     parser.add_argument(
         "--max-bitrate-mbps",
@@ -1189,9 +1191,10 @@ def main() -> int:
         sync_tool = subtitle_sync.find_ffsubsync()
         if sync_tool is None:
             print(
-                "WARNING: --sync-subtitles requested but ffsubsync was not found "
-                "(checked FFSUBSYNC_PATH, FFSUBSYNC_DIR, PATH and the Python module). "
-                "Subtitles will be extracted without synchronization."
+                "WARNING: subtitle synchronization is on by default but ffsubsync was not "
+                "found (checked FFSUBSYNC_PATH, FFSUBSYNC_DIR, PATH and the Python module). "
+                "Subtitles will be extracted without synchronization. "
+                "Install it or pass --no-sync-subtitles to silence this."
             )
         else:
             print(f"Subtitle synchronization enabled via: {' '.join(sync_tool)}")
