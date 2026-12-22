@@ -654,7 +654,8 @@ def sync_destination_subtitles(
     for sidecar in sorted(destination.glob(_escape_glob(base_name) + "*.srt")):
         if not sidecar.is_file() or sidecar.stat().st_size == 0:
             continue
-        command = [*sync_tool, "-i", str(sidecar), "-s", str(source), "--overwrite-input"]
+        # CLI do ffsubsync: -i <srt> [flags] <referência-posicional> (vídeo). Não existe -s.
+        command = [*sync_tool, "-i", str(sidecar), "--overwrite-input", str(source)]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode == 0:
             print(f"  -> Subtitle synchronized with ffsubsync: {sidecar.name}")

@@ -128,7 +128,8 @@ def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extr
     if dry_run:
         return video, subtitle, "would-sync", ""
     temp = subtitle.with_name(subtitle.name + ".ffstmp")
-    command = [*ffs, "-i", str(subtitle), "-s", str(video), "-o", str(temp), *extra_args]
+    # ffsubsync CLI: -i <srt> -o <out> <referência-posicional (vídeo)>. Não existe -s.
+    command = [*ffs, "-i", str(subtitle), "-o", str(temp), str(video), *extra_args]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0 or not temp.is_file() or temp.stat().st_size == 0:
         temp.unlink(missing_ok=True)
