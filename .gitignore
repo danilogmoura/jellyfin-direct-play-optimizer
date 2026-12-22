@@ -4,3 +4,4 @@ scripts/tmp_*.py
 tools/
 docs/local-audit-optimizer-server.md
 *.egg-info/
+.vscode/
