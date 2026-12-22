@@ -1172,11 +1172,11 @@ def print_comparison_table(source_probe: dict[str, Any], source_size: int, outpu
         ("subs(embed)", before["subs"], after["subs"]),
         ("size", before["size"], after["size"]),
     ]
-    width = max(len(value) for row in rows for value in row[:2]) + 2
+    width = max(len(value) for row in rows for value in row[1:]) + 2
     label_width = max(len(row[0]) for row in rows) + 1
     print("  ┌" + "─" * label_width + "┬" + "─" * width + "┬" + "─" * width + "┐")
     for label, left, right in rows:
-        print(f"  │ {label:<{label_width}}│ {left:<{width}}│ {right:<{width}}│")
+        print(f"  │ {label:<{label_width}}│ {left:<{width - 1}}│ {right:<{width - 1}}│")
     print("  └" + "─" * label_width + "┴" + "─" * width + "┴" + "─" * width + "┘")
 
 
