@@ -101,7 +101,8 @@ def collect_pairs(root: Path, langs: set[str] | None) -> list[tuple[Path, list[P
     for video in sorted(root.rglob("*")):
         if not video.is_file() or video.suffix.lower() not in VIDEO_EXTENSIONS:
             continue
-        candidates = list(video.parent.glob(video.stem + ".*" + SUBTITLE_EXTENSION))
+        escaped_stem = video.stem.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+        candidates = list(video.parent.glob(escaped_stem + ".*" + SUBTITLE_EXTENSION))
         plain = video.with_suffix(SUBTITLE_EXTENSION)
         if plain.is_file():
             candidates.append(plain)
