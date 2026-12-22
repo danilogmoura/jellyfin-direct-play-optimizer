@@ -154,15 +154,15 @@ Regras implementadas no script, ao converter um vídeo:
    PT/EN **e** existe arquivo `.srt` do mesmo idioma na pasta de origem, vale a **extraída do
    vídeo**; o sidecar daquele idioma é ignorado (fica onde está). Para idiomas sem equivalente
    embutido extraível — inclusive quando a embutida era PGS/imagem — o **arquivo do disco é
-   usado e MOVIDO** para `DirectPlay/` junto do vídeo (a pasta fonte fica sem ele; nada mais é
-   copiado). Sidecars forçados ou de idioma extra sempre são movidos.
+   usado e **COPIADO** para `DirectPlay/` junto do vídeo (a pasta fonte permanece intacta).
+   Sidecars forçados ou de idioma extra sempre são copiados.
 5. **Forçadas são sempre extraídas**, mesmo em idioma que não seja PT nem EN, com o código ISO
    real no nome (`ja.forced`, `ko.forced`…) via `ISO_LANGUAGE_CODES` — nunca mais `und`.
 6. **Flag `.default`: emitida na trilha PT principal.** A PT não-forçada sai como
    `nome.pt.default.srt`; forçadas mantêm `.forced` (têm precedência no nome). Sidecars
    existentes com `default` no nome são aceitos pela política de movimento.
 7. **Sincronização centralizada:** toda legenda que pousa no destino — extraída do vídeo ou
-   movida do disco — é sincronizada **uma única vez** pelo ffsubsync contra o vídeo-fonte, após
+   copiada do disco — é sincronizada **uma única vez** pelo ffsubsync contra o vídeo-fonte, após
    a conversão bem-sucedida (`sync_destination_subtitles`). Falha de sync em uma legenda não
    interrompe nada: ela fica como está.
 8. **Colisão de nomes:** se dois arquivos gerariam o mesmo destino, o segundo ganha sufixo

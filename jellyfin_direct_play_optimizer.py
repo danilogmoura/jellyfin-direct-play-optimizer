@@ -522,19 +522,18 @@ def extract_subtitles(
     return covered_languages
 
 
-def move_external_subtitles(
+def copy_external_subtitles(
     source: Path,
     destination: Path,
     base_name: str,
     covered_languages: set[str],
 ) -> None:
-    """Move sidecars aceitos para o destino (a pasta fonte fica sem eles).
+    """Copia sidecars aceitos para o destino (a pasta fonte permanece intacta).
 
     Precedência: se existe trilha embutida extraída para o mesmo idioma (PT/EN), o
     sidecar daquele idioma é IGNORADO — a versão do vídeo é a fonte de verdade. Sem
     equivalente embutido (inclusive quando a embutida era PGS/imagem e não pôde ser
-    extraída), o arquivo do disco é usado. Sidecar com idioma não reconhecido
-    (ex.: filme.srt) é tratado como PT quando não há PT embutido.
+    extraída), o arquivo do disco é usado.
     """
     for subtitle in sorted(source.parent.glob(f"{base_name}*.srt")):
         if not is_allowed_subtitle_name(subtitle.name, base_name):
@@ -560,8 +559,8 @@ def move_external_subtitles(
         target = destination / subtitle.name
         if target.exists():
             continue
-        shutil.move(str(subtitle), str(target))
-        print(f"  -> Moved external subtitle: {subtitle.name}")
+        shutil.copy2(subtitle, target)
+        print(f"  -> Copied external subtitle: {subtitle.name}")
 
 
 def sync_destination_subtitles(
@@ -883,7 +882,7 @@ def process_file(
 
     destination.mkdir(parents=True, exist_ok=True)
     covered_languages = extract_subtitles(source, destination, base_name, subtitles)
-    move_external_subtitles(source, destination, base_name, covered_languages)
+    copy_external_subtitles(source, destination, base_name, covered_languages)
 
     if mode == "remux":
         print("  -> Video/audio already compatible; doing a fast REMUX...")
