@@ -176,7 +176,7 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_office_space_scenario_two_pt_sidecars_no_embed(self):
-        # Reproduz Office Space: PT embutida inexistente (só PGS eng), dois sidecars PT.
+        # Caso real: sem PT embutida (só PGS eng), dois sidecars PT com colchetes no nome.
         self._sidecar("movie [x265].pt-BR.srt", "BR")
         self._sidecar("movie [x265].pt.srt", "PT")
         base = "movie [x265]"

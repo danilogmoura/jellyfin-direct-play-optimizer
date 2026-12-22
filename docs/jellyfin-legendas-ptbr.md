@@ -1,6 +1,6 @@
 # Legendas PT-BR no Jellyfin — Guia de Formato e Seleção Automática
 
-> Baseado na documentação oficial do Jellyfin e no setup validado no servidor Oracle (danjellybox).
+> Baseado na documentação oficial do Jellyfin e em validação prática num servidor 12.x real.
 
 ---
 
@@ -297,21 +297,18 @@ Isso faz o Jellyfin:
 
 ---
 
-## 📝 Notas do ambiente Oracle
+## 📝 Notas da validação prática (Jellyfin 12.x)
 
-- Servidor: Jellyfin **12.4.0** em Docker (ARM), mídia via Google Drive montado com rclone.
-- Usuários configurados com idioma `por`: demo, tvcasa (e demais ajustáveis pela UI).
-- Configuração das bibliotecas de vídeo (Filmes/Séries/Animes): `AllowEmbeddedSubtitles=AllowText`
-  - `SkipSubtitlesIfEmbeddedSubtitlesPresent=true`. Cursos ficou intencionalmente em
-  `AllowAll` + `false`.
-- Distribuição real dos sidecar `.srt` no acervo (175 arquivos, medido no servidor):
+- Ambiente de referência: Jellyfin **12.4.0** em Docker, mídia em nuvem montada via fuse.
+- Bibliotecas de vídeo configuradas com `AllowEmbeddedSubtitles=AllowText` +
+  `SkipSubtitlesIfEmbeddedSubtitlesPresent=true`.
+- Distribuição observada de sidecar `.srt` num acervo real (175 arquivos):
   `.pt.default` ×61 · `.en` ×54 · `.pt` ×21 · `.pt-BR` ×17 · `.pt.forced` ×4 · `.pt-BR.hi` ×3
   · demais casos pontuais (`.en.hi`, `.en.forced`, `.en.default`, numéricos de dedup).
 - Validação empírica nos logs do servidor: um sidecar `*.pt.default.srt` aparece parseado como
   `Language=por`, `Codec=SUBRIP`, `IsExternal=true`, `IsDefault=true` — exatamente a receita
   deste guia. Nenhum stream PGS/VobSub aparece listado nas libs de vídeo (filtro `AllowText`
   ativo).
-- Exemplo real funcionando: `Coyote vs. Acme (2026)...pt.default.srt` (IsDefault=true).
 
-> Números de enum, trechos de código e histogramas verificados diretamente no servidor e no
-> repositório `jellyfin/jellyfin` (branch release-12.z) em 2026-12-21.
+> Números de enum, trechos de código e histogramas verificados diretamente num servidor de
+> produção e no repositório `jellyfin/jellyfin` (branch release-12.z) em 2026-12-21.
