@@ -1174,10 +1174,10 @@ def print_comparison_table(source_probe: dict[str, Any], source_size: int, outpu
     ]
     width = max(len(value) for row in rows for value in row[1:]) + 2
     label_width = max(len(row[0]) for row in rows) + 1
-    print("  ┌" + "─" * label_width + "┬" + "─" * width + "┬" + "─" * width + "┐")
+    print("  ┌" + "─" * (label_width + 1) + "┬" + "─" * width + "┬" + "─" * width + "┐")
     for label, left, right in rows:
         print(f"  │ {label:<{label_width}}│ {left:<{width - 1}}│ {right:<{width - 1}}│")
-    print("  └" + "─" * label_width + "┴" + "─" * width + "┴" + "─" * width + "┘")
+    print("  └" + "─" * (label_width + 1) + "┴" + "─" * width + "┴" + "─" * width + "┘")
 
 
 def is_anamorphic(video: dict[str, Any]) -> bool:
