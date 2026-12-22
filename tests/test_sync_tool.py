@@ -101,6 +101,8 @@ class SyncOneCommandTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             calls.append(list(command))
             out = Path(command[command.index("-o") + 1])
+            # ffsubsync real recusa saída sem extensão .srt (NotImplementedError: format)
+            self.assertEqual(out.suffix.lower(), ".srt", "temp output must end in .srt")
             out.write_text("synced", encoding="utf-8")
             return FakeCompleted()
 

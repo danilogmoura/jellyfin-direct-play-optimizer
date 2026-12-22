@@ -128,7 +128,8 @@ def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extr
     label = f"{subtitle.name}"
     if dry_run:
         return video, subtitle, "would-sync", ""
-    temp = subtitle.with_name(subtitle.name + ".ffstmp")
+    # ffsubsync infere o formato pela extensão do -o: temporário PRECISA acabar em .srt.
+    temp = subtitle.with_name(subtitle.stem + ".ffstmp.srt")
     # ffsubsync CLI: -i <srt> -o <out> <referência-posicional (vídeo)>. Não existe -s.
     command = [*ffs, "-i", str(subtitle), "-o", str(temp), str(video), *extra_args]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
