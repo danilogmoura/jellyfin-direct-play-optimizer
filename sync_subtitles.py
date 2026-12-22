@@ -90,6 +90,10 @@ def parse_sidecar_language(name_without_ext: str) -> str | None:
         if re.fullmatch(r"\d+", lowered):  # numeric dedup suffix (.7)
             continue
         if re.fullmatch(r"[a-z]{2,3}(-[a-z]{2})?", lowered):
+            three_to_two = {"eng": "en", "por": "pt", "pob": "pt", "ptb": "pt"}
+            base = lowered.split("-")[0]
+            if base in three_to_two and "-" not in lowered:
+                return three_to_two[lowered] if lowered in three_to_two else base
             return lowered
         return None  # title/name fragment — no reliable language token
     return None
@@ -119,9 +123,34 @@ def collect_pairs(root: Path, langs: set[str] | None) -> list[tuple[Path, list[P
                 if base not in langs:
                     continue
             sidecars.append(candidate)
-        if sidecars:
-            pairs.append((video, sidecars))
+        standardized = [_standardize_sidecar_name(candidate, video.stem) for candidate in sidecars]
+        if standardized:
+            pairs.append((video, standardized))
     return pairs
+
+
+def _standardize_sidecar_name(sidecar: Path, video_stem: str) -> Path:
+    """Renomeia sidecar no destino do vídeo para o padrão Jellyfin (<base>.<lang>[.<flag>].srt).
+
+    Ex.: filme [x265].pt-BR.srt -> filme [x265].pt.default.srt; .eng/.en-US -> .en.
+    Arquivos já conformes, forçados ou de idioma não-PT/EN ficam como estão.
+    """
+    relative = sidecar.stem[len(video_stem):].strip("._- ").lower()
+    tokens = [token for token in re.split(r"[._]", relative) if token]
+    forced = any(token in {"forced", "forcada", "forçada", "foreign"} for token in tokens)
+    lang_token = next((token for token in reversed(tokens) if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?|[a-z]{3}", token) and token not in {"sdh", "cc", "hi", "default"}), None)
+    if lang_token is None:
+        return sidecar  # sem idioma reconhecível: mantém (bare .srt é tratado como PT pelo parser)
+    normalized = {"pt": "pt", "por": "pt", "pob": "pt", "pt-br": "pt", "pt-pt": "pt", "pt_pt": "pt", "portuguese": "pt",
+                  "en": "en", "eng": "en", "en-us": "en", "en-gb": "en", "english": "en"}.get(lang_token)
+    if normalized is None or forced:
+        return sidecar
+    suffix = ".pt.default" if normalized == "pt" else f".{normalized}"
+    target = sidecar.with_name(f"{video_stem}{suffix}.srt")
+    if target != sidecar and not target.exists():
+        sidecar.rename(target)
+        return target
+    return sidecar
 
 
 TIMING_RE = re.compile(r"(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})")

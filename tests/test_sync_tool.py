@@ -50,7 +50,7 @@ class CollectPairsTests(unittest.TestCase):
         self._mk("Show S01E01.pt.srt")
         self._mk("Show S01E01.ja.forced.srt")
         pairs_pt = ss.collect_pairs(self.tmp, {"pt"})
-        self.assertEqual([s.name for _, subs in pairs_pt for s in subs], ["Show S01E01.pt.srt"])
+        self.assertEqual([s.name for _, subs in pairs_pt for s in subs], ["Show S01E01.pt.default.srt"])
         pairs_all = ss.collect_pairs(self.tmp, None)
         self.assertEqual(len([s for _, subs in pairs_all for s in subs]), 2)
 
@@ -62,11 +62,23 @@ class CollectPairsTests(unittest.TestCase):
 
     def test_own_backups_ignored(self):
         self._mk("movie.mp4")
-        self._mk("movie.pt.srt")
+        self._mk("movie.pt.default.srt")
         self._mk("movie.synced.20260101_000000.pt.srt")
         pairs = ss.collect_pairs(self.tmp, None)
         names = sorted(s.name for _, subs in pairs for s in subs)
-        self.assertEqual(names, ["movie.pt.srt"])
+        self.assertEqual(names, ["movie.pt.default.srt"])
+
+    def test_sidecar_names_standardized_to_jellyfin_pattern(self):
+        # Regressão: .pt-BR no destino deve virar .pt.default (padrão Jellyfin).
+        self._mk("Movie [x265].mp4")
+        self._mk("Movie [x265].pt-BR.srt", "BR")
+        self._mk("Movie [x265].eng.srt", "EN")
+        pairs = ss.collect_pairs(self.tmp, {"pt", "en"})
+        names = sorted(s.name for _, subs in pairs for s in subs)
+        self.assertEqual(names, ["Movie [x265].en.srt", "Movie [x265].pt.default.srt"])
+        # o arquivo renomeado existe em disco com o novo nome e conteúdo preservado
+        self.assertEqual((self.tmp / "Movie [x265].pt.default.srt").read_text(encoding="utf-8"), "BR")
+        self.assertFalse((self.tmp / "Movie [x265].pt-BR.srt").exists())
 
     def test_video_without_sidecars_not_listed(self):
         self._mk("semlegenda.mp4")
