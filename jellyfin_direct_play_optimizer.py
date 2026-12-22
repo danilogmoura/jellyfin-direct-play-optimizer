@@ -568,10 +568,17 @@ def sync_destination_subtitles(
     base_name: str,
     source: Path,
     sync_tool: list[str] | None,
-) -> None:
-    """Sincroniza TODO sidecar pousado no destino (extraído ou movido), contra o vídeo-fonte."""
+    video_log: Path | None = None,
+    root_log: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """Sincroniza TODO sidecar pousado no destino (extraído ou movido), contra o vídeo-fonte.
+
+    Retorna (sincronizadas, falhas) e grava o resultado nos logs para auditoria posterior.
+    """
     if sync_tool is None:
-        return
+        return [], []
+    synced: list[str] = []
+    failed: list[str] = []
     for sidecar in sorted(destination.glob(f"{base_name}*.srt")):
         if not sidecar.is_file() or sidecar.stat().st_size == 0:
             continue
@@ -579,12 +586,21 @@ def sync_destination_subtitles(
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode == 0:
             print(f"  -> Subtitle synchronized with ffsubsync: {sidecar.name}")
+            synced.append(sidecar.name)
+            if video_log is not None:
+                write_log(video_log, f"Subtitle synchronized: {sidecar.name}")
         else:
             detail = (result.stderr or result.stdout or "").strip().splitlines()
-            print(
-                f"  -> Subtitle sync failed for {sidecar.name} (kept unsynced): "
-                f"{detail[-1] if detail else 'unknown error'}"
-            )
+            reason = detail[-1] if detail else "unknown error"
+            print(f"  -> Subtitle sync failed for {sidecar.name} (kept unsynced): {reason}")
+            failed.append(sidecar.name)
+            if video_log is not None:
+                write_log(video_log, f"Subtitle sync FAILED (kept unsynced): {sidecar.name}: {reason}")
+    if video_log is not None and (synced or failed):
+        write_log(video_log, f"Subtitle sync summary: {len(synced)} ok, {len(failed)} failed")
+    if root_log is not None and failed:
+        write_log(root_log, f"Subtitle sync failures: {source} -> {', '.join(failed)}")
+    return synced, failed
 
 
 def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
@@ -1008,7 +1024,7 @@ def process_file(
     temporary.replace(output)
     # Toda legenda que pousou no destino (extraída do vídeo ou movida do disco) é
     # sincronizada aqui, uma única vez, contra o vídeo-fonte.
-    sync_destination_subtitles(destination, base_name, source, sync_tool)
+    sync_destination_subtitles(destination, base_name, source, sync_tool, video_log=video_log, root_log=root_log)
     print(f"Success -> {output}")
     output_probe = run_probe(output)
     if output_probe is not None:
