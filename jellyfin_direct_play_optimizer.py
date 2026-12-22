@@ -1010,9 +1010,60 @@ def process_file(
     # sincronizada aqui, uma única vez, contra o vídeo-fonte.
     sync_destination_subtitles(destination, base_name, source, sync_tool)
     print(f"Success -> {output}")
+    output_probe = run_probe(output)
+    if output_probe is not None:
+        try:
+            print_comparison_table(probe, source.stat().st_size, output, output_probe)
+        except Exception as error:  # nunca derrubar o lote por causa do relatório
+            write_log(video_log, f"Comparison table skipped: {error}")
     write_log(video_log, f"Success: {output}")
     write_log(root_log, f"Success: {output}")
     return "success"
+
+
+def _stream_summary(streams: list[dict[str, Any]], size_bytes: int, duration: float) -> dict[str, str]:
+    video = first_video_stream({"streams": streams}) or {}
+    audios = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    subs = [stream for stream in streams if stream.get("codec_type") == "subtitle"]
+    channels = sum(int(stream.get("channels", 0) or 0) for stream in audios)
+    audio_desc = "/".join(
+        f"{str(stream.get('codec_name', '?')).upper()} {int(stream.get('channels', 0) or 0)}ch"
+        for stream in audios
+    ) or "-"
+    bitrate_mbps = size_bytes * 8 / duration / 1_000_000 if duration > 0 else 0.0
+    return {
+        "video": (
+            f"{str(video.get('codec_name', '?')).upper()} "
+            f"{video.get('profile', '?')} L{video.get('level', '?')} "
+            f"{video.get('pix_fmt', '?')}"
+        ),
+        "res": f"{video.get('width', '?')}x{video.get('height', '?')}",
+        "fps": f"{parse_frame_rate(video):.3f}" if parse_frame_rate(video) else "?",
+        "audio": audio_desc,
+        "subs": str(len(subs)),
+        "size": f"{size_bytes / 1_000_000_000:.2f} GB ({bitrate_mbps:.1f} Mbps)",
+    }
+
+
+def print_comparison_table(source_probe: dict[str, Any], source_size: int, output: Path, output_probe: dict[str, Any]) -> None:
+    """Tabela terminal original vs convertido, impressa após cada sucesso."""
+    duration = parse_duration(source_probe.get("format", {}).get("duration"))
+    before = _stream_summary(source_probe.get("streams", []), source_size, duration)
+    after = _stream_summary(output_probe.get("streams", []), output.stat().st_size, duration)
+    rows = [
+        ("", "before", "after"),
+        ("video", before["video"], after["video"]),
+        ("res/fps", f"{before['res']} @{before['fps']}", f"{after['res']} @{after['fps']}"),
+        ("audio", before["audio"], after["audio"]),
+        ("subs(embed)", before["subs"], after["subs"]),
+        ("size", before["size"], after["size"]),
+    ]
+    width = max(len(value) for row in rows for value in row[:2]) + 2
+    label_width = max(len(row[0]) for row in rows) + 1
+    print("  ┌" + "─" * label_width + "┬" + "─" * width + "┬" + "─" * width + "┐")
+    for label, left, right in rows:
+        print(f"  │ {label:<{label_width}}│ {left:<{width}}│ {right:<{width}}│")
+    print("  └" + "─" * label_width + "┴" + "─" * width + "┴" + "─" * width + "┘")
 
 
 def is_anamorphic(video: dict[str, Any]) -> bool:
