@@ -37,7 +37,7 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".ts", ".m4v", ".web
 SUBTITLE_EXTENSION = ".srt"
 # Sidecar pattern: <video basename>.<lang>[.<flag>...].srt (Jellyfin ExternalPathParser).
 SIDECAR_SUFFIX_RE = re.compile(r"^\..*\.srt$", re.IGNORECASE)
-BACKUP_SUFFIX_RE = re.compile(r"\.synced\.\d{8}_\d{6}$", re.IGNORECASE)
+BACKUP_SUFFIX_RE = re.compile(r"\.synced\.\d{8}_\d{6}(?:\.|$)", re.IGNORECASE)
 
 _print_lock = threading.Lock()
 
