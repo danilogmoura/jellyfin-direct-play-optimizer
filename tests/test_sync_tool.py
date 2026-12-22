@@ -152,6 +152,53 @@ class SyncOneCommandTests(unittest.TestCase):
             ss.subprocess.run = orig
 
 
+    def test_verified_sync_deletes_backup_by_default(self):
+        def fake_run(command, **kwargs):
+            out = Path(command[command.index("-o") + 1])
+            out.write_text("1\n00:00:03,000 --> 00:00:05,000\nsynced\n", encoding="utf-8")
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        orig = ss.subprocess.run
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        try:
+            ss.subprocess.run = fake_run
+            video = tmp / "m.mp4"
+            video.write_bytes(b"x")
+            subtitle = tmp / "m.pt.default.srt"
+            subtitle.write_text("1\n00:00:01,000 --> 00:00:03,000\noriginal\n", encoding="utf-8")
+            _, _, status, _ = ss.sync_one(["ffsubsync"], video, subtitle, dry_run=False, extra_args=[])
+            self.assertEqual(status, "synced")
+            self.assertFalse(any(p.name.endswith(".srt") and ".synced." in p.name for p in tmp.iterdir()))
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "1\n00:00:03,000 --> 00:00:05,000\nsynced\n")
+        finally:
+            ss.subprocess.run = orig
+
+    def test_keep_backups_preserves_original(self):
+        def fake_run(command, **kwargs):
+            out = Path(command[command.index("-o") + 1])
+            out.write_text("1\n00:00:03,000 --> 00:00:05,000\nsynced\n", encoding="utf-8")
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        orig = ss.subprocess.run
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        try:
+            ss.subprocess.run = fake_run
+            video = tmp / "m.mp4"
+            video.write_bytes(b"x")
+            subtitle = tmp / "m.pt.default.srt"
+            subtitle.write_text("1\n00:00:01,000 --> 00:00:03,000\noriginal\n", encoding="utf-8")
+            _, _, status, detail = ss.sync_one(["ffsubsync"], video, subtitle, dry_run=False, extra_args=[], keep_backup=True)
+            self.assertEqual(status, "synced")
+            backups = [p for p in tmp.iterdir() if ".synced." in p.name]
+            self.assertEqual(len(backups), 1)
+            self.assertIn("original", backups[0].read_text(encoding="utf-8"))
+            self.assertIn(detail.split(" (")[0], backups[0].name)
+        finally:
+            ss.subprocess.run = orig
+
+
 class VerifySyncTransformTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -196,8 +243,7 @@ class VerifySyncTransformTests(unittest.TestCase):
 
 
 class SyncOneVerificationTests(unittest.TestCase):
-    def test_sync_one_rejects_non_pure_transform(self):
-        # ffsubsync fake que embaralha horários -> sync_one deve falhar e manter original.
+    def test_sync_one_rejects_non_pure_transform(self):        # ffsubsync fake que embaralha horários -> sync_one deve falhar e manter original.
         def fake_run(command, **kwargs):
             out = Path(command[command.index("-o") + 1])
             out.write_text(

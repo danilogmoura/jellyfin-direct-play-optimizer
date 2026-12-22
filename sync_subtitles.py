@@ -170,7 +170,7 @@ def verify_sync_transform(original: Path, synced: Path) -> tuple[bool, str]:
     return True, f"offset {offset:+.3f}s, escala {scale:.5f}, resíduo {worst*1000:.0f}ms"
 
 
-def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extra_args: list[str]) -> tuple[Path, Path, str, str]:
+def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extra_args: list[str], keep_backup: bool = False) -> tuple[Path, Path, str, str]:
     label = f"{subtitle.name}"
     if dry_run:
         return video, subtitle, "would-sync", ""
@@ -191,7 +191,11 @@ def sync_one(ffs: list[str], video: Path, subtitle: Path, *, dry_run: bool, extr
     backup = subtitle.with_name(f"{subtitle.stem}.synced.{stamp}{subtitle.suffix}")
     subtitle.replace(backup)
     temp.replace(subtitle)
-    return video, subtitle, "synced", f"{backup.name} ({info})"
+    if keep_backup:
+        return video, subtitle, "synced", f"{backup.name} ({info})"
+    # Verificação de transformação pura aprovada -> mantém apenas a versão sincronizada.
+    backup.unlink(missing_ok=True)
+    return video, subtitle, "synced", info
 
 
 def main() -> int:
@@ -204,6 +208,8 @@ def main() -> int:
     parser.add_argument("--no-fix-framerate", action="store_true", help="Assume identical video/subtitle framerates")
     parser.add_argument("--gss", action="store_true", help="Golden-section search for the framerate ratio")
     parser.add_argument("--split-penalty", nargs="?", const="", default=None, metavar="SECONDS", help="Enable piecewise sync for mid-file breaks (optional overlap seconds, ~4-20 typical)")
+    parser.add_argument("--keep-backups", action="store_true",
+                        help="Keep the pre-sync file as <nome>.synced.<timestamp>.srt (default: delete it when the pure-transform check passes)")
     args = parser.parse_args()
 
     root = Path(args.path).resolve()
@@ -269,7 +275,7 @@ def main() -> int:
         for video, sidecars in pairs:
             for subtitle in sidecars:
                 assert ffs is not None or args.dry_run
-                futures.append(pool.submit(sync_one, ffs or [], video, subtitle, dry_run=args.dry_run, extra_args=extra))
+                futures.append(pool.submit(sync_one, ffs or [], video, subtitle, dry_run=args.dry_run, extra_args=extra, keep_backup=args.keep_backups))
         for future in concurrent.futures.as_completed(futures):
             handle(future.result())
 

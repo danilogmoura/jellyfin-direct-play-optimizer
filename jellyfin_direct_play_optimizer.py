@@ -687,6 +687,11 @@ def sync_destination_subtitles(
         synced.append(sidecar.name)
         if video_log is not None:
             write_log(video_log, f"Subtitle synchronized: {sidecar.name} ({info})")
+    # Sem backups no pipeline: o sync é in-place e verificado; remove .synced.* antigos do destino.
+    for leftover in sorted(destination.glob(_escape_glob(base_name) + "*.synced.*.srt")):
+        leftover.unlink(missing_ok=True)
+        if video_log is not None:
+            write_log(video_log, f"Removed stale subtitle backup: {leftover.name}")
     if video_log is not None and (synced or failed):
         write_log(video_log, f"Subtitle sync summary: {len(synced)} ok, {len(failed)} failed")
     if root_log is not None and failed:
