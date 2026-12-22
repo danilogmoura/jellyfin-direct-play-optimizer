@@ -12,8 +12,8 @@ requires-python = ">=3.9"
 # Sem dependências de runtime: stdlib + ffmpeg/ffprobe no PATH (externos por design).
 
 [project.scripts]
-jellyfin-dpo = "jellyfin_direct_play_optimizer:main"
-jellyfin-sync-subs = "sync_subtitles:main"
+directplay = "jellyfin_direct_play_optimizer:main"
+subsync = "sync_subtitles:main"
 
 [tool.setuptools]
 py-modules = ["jellyfin_direct_play_optimizer", "sync_subtitles"]
