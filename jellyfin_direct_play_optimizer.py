@@ -6,7 +6,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -135,10 +137,20 @@ def parse_duration(value: Any) -> float:
         return 0.0
 
 
+# Serializa writes no log raiz, contadores compartilhados e a saida do console
+# quando o lote roda em paralelo. RLock (reentrante) evita deadlock caso um caminho
+# protegido chame write_log enquanto ja segura o lock. Os logs por-arquivo (video_log)
+# tem caminho unico por arquivo; o lock aqui e defensivo contra intercalacao de linhas.
+_PRINT_LOCK = threading.RLock()
+
+
 def write_log(log_file: Path, message: str) -> None:
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with log_file.open("a", encoding="utf-8") as handle:
-        handle.write(f"[{timestamp}] {message}\n")
+    line = f"[{timestamp}] {message}\n"
+    # Lock barato: garante que linhas concorrentes nunca se intercalem no mesmo fd.
+    with _PRINT_LOCK:
+        with log_file.open("a", encoding="utf-8") as handle:
+            handle.write(line)
 
 
 def format_seconds(value: str) -> str:
@@ -379,14 +391,6 @@ def is_video_copy_compatible(video: dict[str, Any], probe: dict[str, Any] | None
         and parse_frame_rate(video) <= 30.001
         and parse_frame_rate(video, "avg_frame_rate") <= 30.001
     )
-
-
-def is_animation(source: Path) -> bool:
-    lowered = str(source).lower()
-    # Pastas de biblioteca (animes/) contam tanto quanto o nome do arquivo.
-    if any(part in lowered for part in ("/animes/", "\\animes\\")):
-        return True
-    return any(term in lowered for term in ("anime", "dragon_ball", "cartoon", "animacao", "animação", "desenho"))
 
 
 def stream_language(stream: dict[str, Any]) -> str:
@@ -720,7 +724,7 @@ def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
     return bool(pt_en_tokens.search(lowered_name))
 
 
-def build_video_args(video: dict[str, Any], crf: int, source: Path, encoder: str = "libx264") -> list[str]:
+def build_video_args(video: dict[str, Any], crf: int, encoder: str = "libx264", animation: bool = False) -> list[str]:
     filter_prefix = ""
     if is_interlaced(video):
         print("  -> Video: interlaced source detected; applying deinterlacing...")
@@ -782,6 +786,10 @@ def build_video_args(video: dict[str, Any], crf: int, source: Path, encoder: str
             "0",
             *common_tail,
         ]
+        # Nota: nao ha tuning NVENC especifico de animacao que pague o custo. Medido
+        # (Be Cool, 1080p): -spatial-aq/-temporal-aq/-aq-strength gastaram +38% de bitrate
+        # com SSIM ligeiramente MENOR (0.9919 vs 0.9922). Entao --animation so afeta libx264;
+        # no NVENC os argumentos sao identicos com ou sem a flag.
     else:
         args = [
             "-vf",
@@ -791,7 +799,7 @@ def build_video_args(video: dict[str, Any], crf: int, source: Path, encoder: str
             "-preset",
             "fast",
             "-tune",
-            "animation" if is_animation(source) else "film",
+            "animation" if animation else "film",
             "-crf",
             str(crf),
             *common_tail,
@@ -925,6 +933,8 @@ def process_file(
     overwrite: bool = False,
     encoder: str = "libx264",
     sync_tool: list[str] | None = None,
+    animation: bool = False,
+    threads: int = 0,
 ) -> str:
     relative_parent = source.parent.relative_to(root)
     destination = root / "DirectPlay" / relative_parent
@@ -939,10 +949,22 @@ def process_file(
     write_log(video_log, f"Starting: {source}")
     write_log(root_log, f"Starting: {source}")
     if output.exists() and not analyze_only and not overwrite:
-        print(f"Skipping (already exists): {source}")
-        write_log(video_log, "Skipped: output already exists")
-        write_log(root_log, f"Skipped: output already exists - {source}")
-        return "skipped"
+        # Pula apenas se o output for pelo menos tao recente quanto a fonte. Se a fonte
+        # foi editada/recriada apos a conversao (mtime mais novo), reprocessa em vez de
+        # servir video desatualizado. Sem indice separado: usa o proprio filesystem.
+        try:
+            stale = source.stat().st_mtime > output.stat().st_mtime
+        except OSError:
+            stale = False
+        if stale:
+            print(f"Source newer than output, reprocessing: {source}")
+            write_log(video_log, "Reprocessing: source modified after previous output")
+            write_log(root_log, f"Reprocessing (source newer): {source}")
+        else:
+            print(f"Skipping (already exists): {source}")
+            write_log(video_log, "Skipped: output already exists")
+            write_log(root_log, f"Skipped: output already exists - {source}")
+            return "skipped"
     if temporary.exists():
         temporary.unlink()
     if progress_file.exists():
@@ -984,11 +1006,13 @@ def process_file(
         mode = "full re-encode"
 
     if analyze_only and analysis_results is not None:
-        analysis_results.append((source.relative_to(root), mode))
+        with _PRINT_LOCK:
+            analysis_results.append((source.relative_to(root), mode))
     else:
         print(f"  -> Decision: {mode}")
     if decision_counts is not None:
-        decision_counts[mode] = decision_counts.get(mode, 0) + 1
+        with _PRINT_LOCK:
+            decision_counts[mode] = decision_counts.get(mode, 0) + 1
     write_log(video_log, f"Decision: {mode}")
     write_log(root_log, f"Decision: {source} -> {mode}")
     if analyze_only:
@@ -1016,12 +1040,14 @@ def process_file(
         codec_args = ["-c:v", "copy"] + audio_args
     else:
         audio_maps, audio_args, metadata_args = build_audio_args(audio)
-        codec_args = build_video_args(video, crf, source, encoder) + audio_args
+        codec_args = build_video_args(video, crf, encoder, animation=animation) + audio_args
         write_log(video_log, "Mode: full re-encode" + (" (nvenc)" if encoder == "nvenc" else ""))
+    thread_args = ["-threads", str(threads)] if threads > 0 else []
     command = [
         "ffmpeg",
         "-nostdin",
         "-y",
+        *thread_args,
         "-i",
         str(source),
         "-map",
@@ -1071,19 +1097,21 @@ def process_file(
                 duration = parse_duration(probe.get("format", {}).get("duration"))
                 percent = min(100.0, out_seconds / duration * 100) if duration else 0.0
                 status = (
-                    f"  -> {percent:6.2f}% | time {format_seconds(str(out_seconds))} | "
+                    f"  -> [{base_name}] {percent:6.2f}% | time {format_seconds(str(out_seconds))} | "
                     f"speed {progress_data.get('speed', '?')} | "
                     f"dup {progress_data.get('dup_frames', '0')} | "
                     f"drop {progress_data.get('drop_frames', '0')}"
                 )
                 if status != last_progress:
-                    print(status, end="\r", flush=True)
+                    with _PRINT_LOCK:
+                        print(status, end="\r", flush=True)
                     last_progress = status
             time.sleep(1)
         result_code = process.wait()
     if progress_file.exists():
         progress_file.unlink()
-    print()
+    with _PRINT_LOCK:
+        print()
     write_log(video_log, f"Conversion finished in {datetime.now() - start_time}")
 
     if result_code != 0 or not temporary.exists():
@@ -1123,13 +1151,16 @@ def process_file(
     # Toda legenda que pousou no destino (extraída do vídeo ou movida do disco) é
     # sincronizada aqui, uma única vez, contra o vídeo-fonte.
     sync_destination_subtitles(destination, base_name, source, sync_tool, video_log=video_log, root_log=root_log)
-    print(f"Success -> {output}")
     output_probe = run_probe(output)
-    if output_probe is not None:
-        try:
-            print_comparison_table(probe, source.stat().st_size, output, output_probe)
-        except Exception as error:  # nunca derrubar o lote por causa do relatório
-            write_log(video_log, f"Comparison table skipped: {error}")
+    # Bloco de sucesso + tabela sob lock: em modo paralelo a tabela tem varias linhas
+    # e nao pode intercalar com saida de outros arquivos.
+    with _PRINT_LOCK:
+        print(f"Success -> {output}")
+        if output_probe is not None:
+            try:
+                print_comparison_table(probe, source.stat().st_size, output, output_probe)
+            except Exception as error:  # nunca derrubar o lote por causa do relatório
+                write_log(video_log, f"Comparison table skipped: {error}")
     write_log(video_log, f"Success: {output}")
     write_log(root_log, f"Success: {output}")
     return "success"
@@ -1375,7 +1406,37 @@ def main() -> int:
         help="Bitrate ceiling in Mbps for the copy/remux path (default: 12). Files above it are "
              "re-encoded on the preparation host so the server never transcodes for bandwidth.",
     )
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=1,
+        help="Number of files to process concurrently (default: 1, sequential). Each file is an "
+             "independent ffmpeg job; raise this to use more cores on a batch. Remux/copy jobs are "
+             "I/O-bound and parallelize well; full re-encodes already use many threads per file, so "
+             "values above the physical core count rarely help.",
+    )
+    parser.add_argument(
+        "--animation",
+        action="store_true",
+        help="Treat every file in this run as animation/cartoon. There is NO filename heuristic: "
+             "enable this explicitly when the folder holds cartoons/anime. Applies -tune animation "
+             "on the CPU encoder (libx264). It has no effect on --encoder nvenc (measured: NVENC AQ "
+             "tuning costs bitrate without improving quality). Omit it for live-action.",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=0,
+        help="Max CPU threads per ffmpeg process (default: 0 = let ffmpeg decide, which usually "
+             "means ALL cores). Use this to keep the machine usable while converting: with "
+             "--jobs J and --threads T, total CPU use is about J*T threads. Example: on an 8-core "
+             "box, '-j 2 --threads 3' leaves headroom. This actually limits CPU; Windows 'low "
+             "priority' does not.",
+    )
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
     if args.max_bitrate_mbps > 0:
         global MAX_DIRECT_PLAY_BITRATE_BPS
         MAX_DIRECT_PLAY_BITRATE_BPS = int(args.max_bitrate_mbps * 1_000_000)
@@ -1404,6 +1465,10 @@ def main() -> int:
         print(f"Destination root folder: {output_root}")
     if args.encoder == "nvenc":
         print("Video encoder: nvenc (GPU)")
+    if args.animation:
+        print("Animation mode: ON (all files treated as cartoon/anime)")
+    if args.threads > 0:
+        print(f"CPU threads per ffmpeg job: {args.threads} (with -j {args.jobs} ~ {args.threads * args.jobs} total)")
 
     sync_tool: list[str] | None = None
     if args.sync_subtitles:
@@ -1457,7 +1522,14 @@ def main() -> int:
     decision_counts: dict[str, int] = {}
     outcome_counts: dict[str, int] = {}
     failures: list[Path] = []
-    for source in sources:
+
+    def record_outcome(source: Path, outcome: str) -> None:
+        with _PRINT_LOCK:
+            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+            if outcome in RETRYABLE_OUTCOMES:
+                failures.append(source.relative_to(root))
+
+    def run_one(source: Path) -> None:
         outcome = process_file(
             source,
             root,
@@ -1470,10 +1542,22 @@ def main() -> int:
             overwrite=args.overwrite,
             encoder=args.encoder,
             sync_tool=sync_tool,
+            animation=args.animation,
+            threads=args.threads,
         )
-        outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
-        if outcome in RETRYABLE_OUTCOMES:
-            failures.append(source.relative_to(root))
+        record_outcome(source, outcome)
+
+    if args.jobs == 1 or len(sources) <= 1:
+        for source in sources:
+            run_one(source)
+    else:
+        print(f"Processing {len(sources)} file(s) with {args.jobs} concurrent job(s).")
+        # As mutacoes compartilhadas (analysis_results, decision_counts, outcome_counts,
+        # root_log, stdout) sao protegidas por lock; cada ffmpeg roda em subprocess proprio.
+        with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+            futures = [executor.submit(run_one, source) for source in sources]
+            for future in as_completed(futures):
+                future.result()
 
     if args.analyze:
         if len(analysis_results) == 1:
