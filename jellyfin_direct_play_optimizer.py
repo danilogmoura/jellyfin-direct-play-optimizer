@@ -508,7 +508,9 @@ def parse_sidecar_name(name: str, base_name: str) -> tuple[str | None, bool] | N
     """
     if not is_allowed_subtitle_name(name, base_name):
         return None
-    relative = Path(name).stem[len(base_name):].strip("._- ").lower()
+    # Normaliza variante regional com underscore (pt_br -> pt-br) ANTES de tokenizar,
+    # senao o split por [._] separaria "pt" de "br" e a variante nao seria reconhecida.
+    relative = Path(name).stem[len(base_name):].strip("._- ").lower().replace("_", "-")
     tokens = [token for token in re.split(r"[._]", relative) if token]
     forced = False
     language: str | None = None
@@ -532,7 +534,8 @@ def sidecar_priority_token(name: str, base_name: str) -> int:
     parsed = parse_sidecar_name(name, base_name)
     if parsed is None:
         return -1
-    stem_relative = Path(name).stem[len(base_name):].strip("._- ").lower()
+    # Mesma normalizacao de underscore->hifen do parse_sidecar_name para manter pt_br inteiro.
+    stem_relative = Path(name).stem[len(base_name):].strip("._- ").lower().replace("_", "-")
     for token in reversed([token for token in re.split(r"[._]", stem_relative) if token]):
         if token in SIDECAR_FLAGS or re.fullmatch(r"\d+", token):
             continue
@@ -761,7 +764,9 @@ def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
     if relative_name and relative_name[0] not in "._- ":
         return False
     lowered_name = relative_name.lower()
-    if re.search(r"(?i)(^|[._-])(?:forced|forçad[aá])(?=$|[._-])", lowered_name):
+    # Grafias de "forçada" aceitas: forced / forcada (sem cedilha) / forçada (com ç).
+    # O parser interno usa o mesmo conjunto {forced, forcada, forçada, foreign}.
+    if re.search(r"(?i)(^|[._-])(?:forced|forcada|forçada)(?=$|[._-])", lowered_name):
         return True
     # Sidecars já conformes ao padrão (<nome>.pt.default.srt) devem ser preservados.
     if re.search(r"(?i)(^|[._-])(?:default)(?=$|[._-])", lowered_name):

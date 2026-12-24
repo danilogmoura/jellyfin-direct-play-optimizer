@@ -253,33 +253,136 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         self.assertIn("movie.pt.forced.srt", produced)
 
 
+class IsAllowedSubtitleNameTests(unittest.TestCase):
+    """Gate de entrada: quais sidecars pertencem ao vídeo e interessam à política PT-only."""
+
+    def test_requires_video_prefix(self):
+        self.assertFalse(opt.is_allowed_subtitle_name("other.pt.srt", "movie"))
+
+    def test_bare_srt_is_allowed(self):
+        # <base>.srt puro passa no gate (o parse depois decide que é ignoto).
+        self.assertTrue(opt.is_allowed_subtitle_name("movie.srt", "movie"))
+
+    def test_pt_tokens_allowed(self):
+        for name in (
+            "movie.pt.srt", "movie.pt-br.srt", "movie.pt_br.srt", "movie.pt-pt.srt",
+            "movie.por.srt", "movie.pob.srt", "movie.portuguese.srt",
+            "movie.pt.hi.srt", "movie.PT-BR.srt",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(opt.is_allowed_subtitle_name(name, "movie"))
+
+    def test_forced_any_language_allowed(self):
+        # forced/forcada/forçada passam no gate mesmo em idioma estrangeiro e o
+        # parser devolve forced=True. As tres grafias devem concordar (bug 2026-12-24:
+        # o regex do gate tinha typo "forcad[aá]" e nunca casava a forma com cedilha).
+        for name in (
+            "movie.en.forced.srt", "movie.ja.forcada.srt", "movie.en.forçada.srt",
+            "movie.ja.forçadA.srt",  # caixa mista
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(opt.is_allowed_subtitle_name(name, "movie"))
+                language, forced = opt.parse_sidecar_name(name, "movie")
+                self.assertTrue(forced)
+
+    def test_default_flag_alone_is_allowed_but_not_forced(self):
+        # <base>.<lang>.default passa no gate (padrao Jellyfin), mas default nao e forced.
+        self.assertTrue(opt.is_allowed_subtitle_name("movie.en.default.srt", "movie"))
+        language, forced = opt.parse_sidecar_name("movie.en.default.srt", "movie")
+        self.assertFalse(forced)
+
+    def test_foreign_language_without_flag_rejected(self):
+        for name in ("movie.en.srt", "movie.es.srt", "movie.fr.srt", "movie.sv.srt"):
+            with self.subTest(name=name):
+                self.assertFalse(opt.is_allowed_subtitle_name(name, "movie"))
+
+
 class ParseSidecarNameTests(unittest.TestCase):
-    def test_variants(self):
+    def test_portuguese_variants(self):
+        # Toda variante oficial de PORTUGUESE_PRIORITY deve ser reconhecida como PT.
         cases = {
-            "movie.srt": (None, False),           # sem idioma = ignoto -> descarta
             "movie.pt.srt": ("pt", False),
-            "movie.pt-BR.srt": ("pt", False),
-            "movie.pob.srt": ("pt", False),
-            "movie.eng.srt": None,                 # EN nao pertence mais a politica
-            "movie.en-US.srt": None,
-            "movie.pt.forced.srt": ("pt", True),
-            "movie.pt-BR.hi.srt": ("pt", False),   # hi após idioma = SDH, não Hindi
+            "movie.pt-br.srt": ("pt", False),
+            "movie.PT-BR.srt": ("pt", False),          # caixa alta
+            "movie.pt-pt.srt": ("pt", False),
+            "movie.pt_pt.srt": ("pt", False),          # variante oficial com underscore
+            "movie.pob.srt": ("pt", False),            # ISO 639-2 do português brasileiro
+            "movie.por.srt": ("pt", False),            # ISO 639-2/B de português
+            "movie.portuguese.srt": ("pt", False),
         }
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(opt.parse_sidecar_name(name, "movie"), expected)
 
-    def test_other_languages_rejected(self):
-        for name in ("movie.ja.srt", "movie.es.srt", "movie.otherlang.srt"):
+    def test_accessibility_flags_after_language_stay_pt(self):
+        # hi/sdh/cc/default/dígitos são FLAGS quando vêm depois do idioma -> ainda PT.
+        # O caso real Birds of Passage (.pt.hi.srt) é PT puro; 'hi' aqui NÃO é Hindi.
+        cases = {
+            "movie.pt.hi.srt": ("pt", False),
+            "movie.pt.sdh.srt": ("pt", False),
+            "movie.pt.cc.srt": ("pt", False),
+            "movie.pt.default.srt": ("pt", False),
+            "movie.pt.2.srt": ("pt", False),           # número de trilha pura
+            "movie.pt-BR.hi.srt": ("pt", False),
+            "movie.pob.sdh.srt": ("pt", False),
+            "movie.portuguese.cc.srt": ("pt", False),
+            "movie.pt.hi.default.srt": ("pt", False),  # flags empilhadas
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(opt.parse_sidecar_name(name, "movie"), expected)
+
+    def test_underscore_regional_variant_is_pt(self):
+        # Bug corrigido 2026-12-24: split por [._] separava pt_br em pt+br e descartava.
+        # A normalização _ -> - antes do tokenizar mantém a variante inteira.
+        self.assertEqual(opt.parse_sidecar_name("movie.pt_br.srt", "movie"), ("pt", False))
+        self.assertEqual(opt.parse_sidecar_name("movie.pt_br.hi.srt", "movie"), ("pt", False))
+
+    def test_forced_forms(self):
+        cases = {
+            "movie.pt.forced.srt": ("pt", True),
+            "movie.pt-BR.forced.srt": ("pt", True),
+            "movie.pt.forcada.srt": ("pt", True),
+            "movie.pt.forçadA.srt": ("pt", True),      # acento + caixa mista
+            "movie.pt.sdh.forced.srt": ("pt", True),   # flag + forced juntos
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(opt.parse_sidecar_name(name, "movie"), expected)
+
+    def test_unknown_language_is_discarded(self):
+        # <base>.srt sem idioma = ignoto -> (None, False): pertence ao vídeo mas não é PT garantido.
+        self.assertEqual(opt.parse_sidecar_name("movie.srt", "movie"), (None, False))
+
+    def test_non_pt_languages_rejected(self):
+        # Idiomas estrangeiros (com ou sem região, hífen ou underscore) nunca viram PT.
+        rejected = (
+            "movie.eng.srt", "movie.en.srt", "movie.en-US.srt", "movie.en_us.srt",
+            "movie.es.srt", "movie.es_mx.srt", "movie.fr.srt", "movie.sv.srt",
+            "movie.ja.srt", "movie.otherlang.srt",
+            "movie.hi.srt",   # 'hi' sozinho é ambíguo (Hindi vs SDH) -> descarta
+            "movie.hin.srt",  # hindi ISO 639-2/B -> não é PT
+        )
+        for name in rejected:
             with self.subTest(name=name):
                 self.assertIsNone(opt.parse_sidecar_name(name, "movie"))
         # forçada de idioma estrangeiro ainda é aceita como forced (sem idioma útil)
         self.assertEqual(opt.parse_sidecar_name("movie.ja.forced.srt", "movie"), (None, True))
 
     def test_priority_token(self):
+        # Ordem PORTUGUESE_PRIORITY: pt-br(0) > pob(1) > pt-pt(2) > pt(4) > por(5) > portuguese(6).
         self.assertEqual(opt.sidecar_priority_token("movie.pt-BR.srt", "movie"), 0)
+        self.assertEqual(opt.sidecar_priority_token("movie.pt_br.srt", "movie"), 0)
+        self.assertEqual(opt.sidecar_priority_token("movie.pob.srt", "movie"), 1)
+        self.assertEqual(opt.sidecar_priority_token("movie.pt-pt.srt", "movie"), 2)
         self.assertEqual(opt.sidecar_priority_token("movie.pt.srt", "movie"), 4)
+        self.assertEqual(opt.sidecar_priority_token("movie.por.srt", "movie"), 5)
+        self.assertEqual(opt.sidecar_priority_token("movie.portuguese.srt", "movie"), 6)
+        # flag depois do idioma não muda o rank da variante
+        self.assertEqual(opt.sidecar_priority_token("movie.pt-BR.hi.srt", "movie"), 0)
+        # não-PT / descartado -> -1
         self.assertEqual(opt.sidecar_priority_token("movie.en.srt", "movie"), -1)
+        self.assertEqual(opt.sidecar_priority_token("movie.hi.srt", "movie"), -1)
 
 
 class SyncDestinationSubtitlesTests(unittest.TestCase):
