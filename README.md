@@ -57,7 +57,7 @@ For every video found recursively under the root folder:
    - **Remux** — swaps the container only, no re-encoding.
    - **Copy video + convert audio** — reuses the video, adjusts only the audio.
    - **Full re-encode** — when nothing is compatible.
-4. Extracts compatible subtitles into external `.srt` files — **one main track per language** (PT/EN), preferring the non-SDH version; forced tracks are always extracted in addition.
+4. Extracts compatible subtitles into external `.srt` files — **Portuguese only** (one main track, preferring the non-SDH variant); tracks in any other language are ignored, except **forced** tracks, which are always extracted regardless of language.
 5. Copies external subtitles already present in the source folder.
 6. Produces a Direct Play–friendly MP4, **preserving chapters** (with their titles) and clearing the container/stream title tags.
 7. Validates the output before accepting it (container, codecs, resolution, HDR, etc.).
@@ -515,18 +515,19 @@ DIRECT PLAY
 
 ## 🎬 Subtitles
 
-- **Embedded** subtitles in PT, EN, or flagged as *forced* are extracted as `.srt` next to the MP4, named like:
+- **Embedded** subtitles in PT, or flagged as *forced* (any language), are extracted as `.srt` next to the MP4, named like:
 
   ```
-  movie.pt.srt
-  movie.en.srt
   movie.pt.forced.srt
   movie.pt.default.srt
   ```
 
+  Subtitle extraction is validated: a track only counts as "covered" when ffmpeg actually produced a readable `.srt` (with cues). A failed extraction never suppresses the sidecars from the source folder.
+
 - **External** subtitles in the source folder are only copied if their name indicates:
-  - PT/EN language (`pt`, `pt-BR`, `por`, `portuguese`, `en`, `eng`, `english`, …); or
-  - Being *forced*.
+  - PT language (`pt`, `pt-BR`, `por`, `pob`, `portuguese`, …); or
+  - Being *forced* (any language).
+- Sidecars in other languages (e.g. `movie.en.srt`) and bare `movie.srt` (no language tag — release groups ship English ones) are **ignored**.
 - The name must also be the **video name followed by a separator** (`.`, `-`, `_` or space): `Movie 2024 1080p.pt.srt` is copied for `Movie.mkv`, while `Movie2.pt.srt` (a different video) is ignored.
 - No subtitle is embedded into the MP4: the goal is Direct Play + external subtitle.
 

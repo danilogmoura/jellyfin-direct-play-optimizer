@@ -121,15 +121,15 @@ class ExtractSubtitlesTests(unittest.TestCase):
         streams = [
             make_stream(1, "subrip", "por"),
             make_stream(2, "subrip", "pt-br"),          # vence a PT genérica
-            make_stream(3, "ass", "spa"),               # não PT/EN/forced -> fora
-            make_stream(4, "subrip", "eng"),
-            make_stream(5, "subrip", "jpn", forced=True),
+            make_stream(3, "ass", "spa"),               # não PT/forced -> fora
+            make_stream(4, "subrip", "eng"),            # EN agora e ignorado
+            make_stream(5, "subrip", "jpn", forced=True),  # forced vale qualquer idioma
             make_stream(6, "hdmv_pgs_subtitle", "eng"), # imagem -> nunca
         ]
         covered = opt.extract_subtitles(self.source, self.dest, "movie", streams)
-        self.assertEqual(covered, {"pt", "en"})
+        self.assertEqual(covered, {"pt"})
         produced = sorted(p.name for p in self.dest.iterdir())
-        self.assertEqual(produced, ["movie.en.srt", "movie.ja.forced.srt", "movie.pt.default.srt"])
+        self.assertEqual(produced, ["movie.ja.forced.srt", "movie.pt.default.srt"])
 
     def test_image_track_does_not_cover_language(self):
         streams = [make_stream(1, "hdmv_pgs_subtitle", "por")]
@@ -137,25 +137,45 @@ class ExtractSubtitlesTests(unittest.TestCase):
         self.assertEqual(covered, set())
         self.assertEqual(list(self.dest.iterdir()), [])
 
-    def test_only_one_english_kept_prefers_non_sdh(self):
-        # Duas trilhas EN: 'English' e 'English [SDH]'. Deve sair SO a nao-SDH.
+    def test_english_tracks_are_ignored(self):
+        # Politica PT-only: mesmo sem PT, trilhas EN nao viram .srt nem cobrem idioma.
         streams = [
             make_stream(1, "subrip", "eng", title="English [SDH]"),
             make_stream(2, "subrip", "eng", title="English"),
         ]
-        opt.extract_subtitles(self.source, self.dest, "movie", streams)
-        produced = sorted(p.name for p in self.dest.iterdir())
-        self.assertEqual(produced, ["movie.en.srt"])
+        covered = opt.extract_subtitles(self.source, self.dest, "movie", streams)
+        self.assertEqual(covered, set())
+        self.assertEqual(list(self.dest.iterdir()), [])
 
-    def test_forced_still_extracted_beside_main_per_language(self):
-        # Uma principal EN + uma forced EN: ambas saem (forced e independente do limite).
+    def test_failed_extraction_does_not_cover_language(self):
+        # O ffmpeg falhou (returncode != 0 / saida invalida): o idioma NAO pode ser
+        # marcado como coberto, senao suprime o sidecar PT bom da origem (bug 2026-12-24).
+        orig_run = opt.subprocess.run
+
+        def failing_run(command, check=False, **kwargs):
+            out = Path(command[-1])
+            out.write_text("garbage without cues", encoding="utf-8")  # sem '-->'
+            return type("Result", (), {"returncode": 1, "stdout": "", "stderr": "boom"})()
+
+        opt.subprocess.run = failing_run
+        try:
+            covered = opt.extract_subtitles(
+                self.source, self.dest, "movie", [make_stream(1, "subrip", "por")]
+            )
+        finally:
+            opt.subprocess.run = orig_run
+        self.assertEqual(covered, set())
+        self.assertEqual(list(self.dest.iterdir()), [])  # lixo removido
+
+    def test_forced_still_extracted_beside_pt_main(self):
+        # Uma principal PT + uma forced EN: ambas saem (forced e independente do idioma).
         streams = [
-            make_stream(1, "subrip", "eng", title="English"),
+            make_stream(1, "subrip", "por", title="Portuguese"),
             make_stream(2, "subrip", "eng", title="Forced", forced=True),
         ]
         opt.extract_subtitles(self.source, self.dest, "movie", streams)
         produced = sorted(p.name for p in self.dest.iterdir())
-        self.assertIn("movie.en.srt", produced)
+        self.assertIn("movie.pt.default.srt", produced)
         self.assertTrue(any(".forced." in name for name in produced))
 
 
@@ -180,11 +200,12 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         self.assertFalse((self.dest / "movie.pt.srt").exists())
         self.assertTrue(sidecar.exists())  # origem intacta
 
-    def test_uncovered_language_is_copied(self):
+    def test_en_sidecar_is_ignored(self):
+        # Politica PT-only: sidecar EN nao e copiado (era a duplicata indesejada).
         sidecar = self._sidecar("movie.en.srt")
-        opt.copy_external_subtitles(self.source, self.dest, "movie", {"pt"})
-        self.assertTrue((self.dest / "movie.en.srt").is_file())
-        self.assertTrue(sidecar.exists())  # copia, nao move
+        opt.copy_external_subtitles(self.source, self.dest, "movie", set())
+        self.assertFalse((self.dest / "movie.en.srt").is_file())
+        self.assertTrue(sidecar.exists())  # origem intacta
 
     def test_forced_sidecar_always_copied_even_when_covered(self):
         self._sidecar("movie.pt.forced.srt")
@@ -209,25 +230,18 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         winner = self.dest / f"{base}.pt.default.srt"
         self.assertEqual(winner.read_text(encoding="utf-8"), "BR")  # conteúdo do .pt-BR
 
-    def test_en_sidecar_copied_and_renamed_standard(self):
-        self._sidecar("movie.eng.srt")
-        opt.copy_external_subtitles(self.source, self.dest, "movie", {"pt"})
-        self.assertTrue((self.dest / "movie.en.srt").is_file())
-
-    def test_embedded_en_blocks_en_sidecars_only(self):
+    def test_embedded_pt_wins_over_pt_sidecar_and_en_never_copies(self):
         self._sidecar("movie.en.srt")
         self._sidecar("movie.pt.srt")
-        opt.copy_external_subtitles(self.source, self.dest, "movie", {"en"})
+        opt.copy_external_subtitles(self.source, self.dest, "movie", {"pt"})
         self.assertFalse((self.dest / "movie.en.srt").exists())
-        self.assertTrue((self.dest / "movie.pt.default.srt").is_file())
+        self.assertFalse((self.dest / "movie.pt.srt").exists())  # embed ja cobriu
 
-    def test_two_en_sidecars_keeps_only_one(self):
-        # Paridade com o caminho embutido: dois sidecars EN -> so UM .en.srt no destino.
-        self._sidecar("movie.en.srt", "A")
-        self._sidecar("movie.en-US.srt", "B")
+    def test_plain_srt_without_language_is_ignored(self):
+        # Bug 2026-12-24: releases YTS trazem .srt solto em INGLES; nao pode virar PT.
+        self._sidecar("movie.srt", "Downloaded from YTS.MX")
         opt.copy_external_subtitles(self.source, self.dest, "movie", set())
-        produced = sorted(p.name for p in self.dest.iterdir())
-        self.assertEqual(produced, ["movie.en.srt"])
+        self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_multiple_forced_sidecars_all_copied(self):
         # Forced nao obedece ao limite de 1/idioma: todas as forcadas devem ser copiadas.
@@ -242,14 +256,14 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
 class ParseSidecarNameTests(unittest.TestCase):
     def test_variants(self):
         cases = {
-            "movie.srt": ("pt", False),          # sem idioma = PT por convenção
+            "movie.srt": (None, False),           # sem idioma = ignoto -> descarta
             "movie.pt.srt": ("pt", False),
             "movie.pt-BR.srt": ("pt", False),
             "movie.pob.srt": ("pt", False),
-            "movie.eng.srt": ("en", False),
-            "movie.en-US.srt": ("en", False),
+            "movie.eng.srt": None,                 # EN nao pertence mais a politica
+            "movie.en-US.srt": None,
             "movie.pt.forced.srt": ("pt", True),
-            "movie.pt-BR.hi.srt": ("pt", False),  # hi após idioma = SDH, não Hindi
+            "movie.pt-BR.hi.srt": ("pt", False),   # hi após idioma = SDH, não Hindi
         }
         for name, expected in cases.items():
             with self.subTest(name=name):

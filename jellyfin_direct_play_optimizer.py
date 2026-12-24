@@ -499,10 +499,12 @@ def _escape_glob(text: str) -> str:
 def parse_sidecar_name(name: str, base_name: str) -> tuple[str | None, bool] | None:
     """Interpreta o sufixo de um sidecar .srt.
 
-    Política reduzida (apenas PT/EN importam): retorna ("pt"|"en"|None, é_forced) ou None
-    se o nome não pertence ao vídeo. Um arquivo apenas <base>.srt (sem idioma) é tratado
-    como PT. Qualquer outro idioma (ja, hi, es…) é ignorado — None. Varian­tes regionais
-    após o idioma (pt-BR.hi, en.US) são tratadas como título/região, não como idioma novo.
+    Política (apenas PT importa como legenda principal): retorna ("pt"|None, é_forced)
+    ou None se o nome não pertence ao vídeo. Qualquer outro idioma explícito (en, ja,
+    es…) é ignorado — None. Um arquivo apenas <base>.srt (sem idioma) NÃO é assumido
+    como PT: releases costumam trazer um .srt inglês solto, então idioma ignoto é
+    descartado. Varian­tes regionais após o idioma (pt-BR.hi) são tratadas como
+    título/acessibilidade, não como idioma novo.
     """
     if not is_allowed_subtitle_name(name, base_name):
         return None
@@ -516,17 +518,12 @@ def parse_sidecar_name(name: str, base_name: str) -> tuple[str | None, bool] | N
             continue
         if token in {"default", "sdh", "cc", "hi"} or re.fullmatch(r"\d+", token):
             continue
-        # Primeiro token que parece idioma define PT/EN; outros idiomas viram None.
+        # Primeiro token que parece idioma define PT; qualquer outro idioma -> None.
         mapped = LANGUAGE_CODES.get(token) or LANGUAGE_CODES.get(token.replace("-", "_"))
-        if mapped in {"pt", "en"}:
-            language = mapped
-        elif re.fullmatch(r"[a-z]{2}", token) and token in {"pt", "en"}:
-            language = token
-        else:
-            language = None  # idioma estrangeiro ou fragmento de título -> descarta
+        language = "pt" if mapped == "pt" else None
         break
     if not tokens:
-        language = "pt"  # <base>.srt puro = PT por convenção do projeto
+        language = None  # <base>.srt sem idioma = ignoto -> descarta (nao e PT garantido)
     return language, forced
 
 
@@ -549,43 +546,53 @@ def sidecar_priority_token(name: str, base_name: str) -> int:
     return -1
 
 
+def _srt_is_valid(path: Path) -> bool:
+    """Um .srt so conta como extraido se tiver pelo menos uma cue com '-->'.
+
+    Impede que saida vazia/lixo do ffmpeg (ex.: codec de imagem convertido as pressas)
+    marque um idioma como coberto e suprima sidecars bons da origem.
+    """
+    try:
+        return "-->" in path.read_text(encoding="utf-8-sig", errors="ignore")[:65536]
+    except OSError:
+        return False
+
+
 def extract_subtitles(
     source: Path,
     destination: Path,
     base_name: str,
     streams: list[dict[str, Any]],
 ) -> set[str]:
-    """Extrai as trilhas de texto PT/EN/forced para o destino.
+    """Extrai as trilhas de texto PT/forced para o destino.
 
-    Politica: UMA legenda principal por idioma (pt/en), preferindo a nao-SDH; trilhas
-    FORCED sao sempre extraidas a mais. Retorna os idiomas cobertos por extracao
-    ("pt"/"en"), que tem precedencia sobre sidecars do disco no mesmo idioma. A
-    sincronizacao NAO acontece aqui - ela e feita uma unica vez sobre todos os sidecars
-    do destino (sync_destination_subtitles).
+    Politica: APENAS legenda PT (uma principal, preferindo a nao-SDH; variante segue
+    PORTUGUESE_PRIORITY). Trilhas de qualquer outro idioma sao ignoradas, EXCETO as
+    FORCED, que sao sempre extraidas a mais (utilidade propria). Retorna os idiomas
+    cobertos por extracao BEM-SUCEDIDA (arquivo valido lido do disco), que tem
+    precedencia sobre sidecars do disco no mesmo idioma. A sincronizacao NAO acontece
+    aqui - ela e feita uma unica vez sobre todos os sidecars do destino
+    (sync_destination_subtitles).
     """
     text_streams = [
         stream
         for stream in streams
         if str(stream.get("codec_name", "")).lower() in TEXT_SUBTITLE_CODECS
-        and (is_portuguese(stream) or is_english(stream) or is_forced(stream))
+        and (is_portuguese(stream) or is_forced(stream))
     ]
-    # Forcadas sao sempre extraidas (utilidade propria); o limite de 1-por-idioma vale
-    # apenas para as trilhas nao-forcadas.
+    # Forcadas sao sempre extraidas; o filtro de idioma vale so para as nao-forcadas.
     forced_streams = [stream for stream in text_streams if is_forced(stream)]
     main_pool = [stream for stream in text_streams if not is_forced(stream)]
 
-    # Mantem UMA trilha principal por idioma (pt/en): preferindo a nao-SDH. Para PT a
-    # escolha respeita PORTUGUESE_PRIORITY (pt-br > pt-pt > ...); para EN usa o criterio
-    # generico (default do container > primeira). As demais variantes do mesmo idioma ficam
-    # de fora (nao viram .srt duplicados).
+    # Mantem UMA trilha principal PT (nao-SDH, pela PORTUGUESE_PRIORITY). Qualquer outra
+    # trilha nao-forcada (outro idioma ou variante PT duplicada) fica de fora.
     chosen: list[dict[str, Any]] = []
     pt_candidates = [stream for stream in main_pool if is_portuguese(stream)]
     if pt_candidates:
-        chosen.append(select_portuguese_stream(pt_candidates) or pt_candidates[0])
-    en_candidates = [stream for stream in main_pool if is_english(stream) and not is_portuguese(stream)]
-    if en_candidates:
-        chosen.append(select_main_stream(en_candidates))
-    # Trilhas sem idioma reconhecido (nem PT nem EN) que nao sejam forcadas: descarta.
+        non_sdh_pt = [stream for stream in pt_candidates if not is_sdh(stream)]
+        pool = non_sdh_pt or pt_candidates
+        chosen.append(select_portuguese_stream(pool) or pool[0])
+    # Trilhas sem idioma PT que nao sejam forcadas: descarta.
     selected = chosen + forced_streams
 
     # A trilha PT nao-forcada recebe a flag .default (receita do guia de legendas PT-BR).
@@ -617,10 +624,17 @@ def extract_subtitles(
             "srt",
             str(target),
         ]
-        subprocess.run(command, check=False)
-        if target.is_file() and target.stat().st_size > 0 and not is_forced(stream):
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or not target.is_file() or not _srt_is_valid(target):
+            reason = (result.stderr or result.stdout or "").strip().splitlines()
+            detail = reason[-1] if reason else f"no usable output for {stream['index']}"
+            print(f"  -> Subtitle extraction FAILED ({language}): {detail}")
+            if target.exists():
+                target.unlink(missing_ok=True)
+            continue
+        if not is_forced(stream):
             normalized = normalized_language(stream)
-            if normalized in {"pt", "en"}:
+            if normalized == "pt":
                 covered_languages.add(normalized)
     return covered_languages
 
@@ -631,17 +645,17 @@ def copy_external_subtitles(
     base_name: str,
     covered_languages: set[str],
 ) -> None:
-    """Copia para o destino UM sidecar PT e UM EN (se existirem e o embed não cobriu),
-    renomeando para o padrão Jellyfin (<base>.pt.default.srt / <base>.en.srt).
+    """Copia para o destino UM sidecar PT (se existir e o embed não cobriu), renomeando
+    para o padrão Jellyfin (<base>.pt.default.srt).
 
-    Precedência: trilha embutida extraída vence sidecar do mesmo idioma. Entre sidecars
-    do mesmo idioma vale a mesma ordem de variantes das embutidas (pt-br > pt-pt > pt >
-    por > portuguese). Forçadas são sempre copiadas com o idioma real normalizado.
+    Politica: apenas PT como legenda principal; sidecars de qualquer outro idioma sao
+    ignorados. Precedência: trilha embutida PT extraída com sucesso vence sidecar PT.
+    Entre sidecars PT vale a ordem de variantes (pt-br > pt-pt > pt > por > portuguese).
+    Forçadas (de qualquer idioma) são sempre copiadas com o nome original.
     A pasta fonte permanece intacta.
     """
-    candidates: dict[str, list[tuple[int, Path]]] = {"pt": [], "en": []}
+    candidates: list[tuple[int, Path]] = []
     forced_files: list[Path] = []
-    other_files: list[Path] = []
     for subtitle in sorted(source.parent.glob(_escape_glob(base_name) + "*.srt")):
         parsed = parse_sidecar_name(subtitle.name, base_name)
         if parsed is None:
@@ -649,29 +663,25 @@ def copy_external_subtitles(
         language, forced = parsed
         if forced:
             forced_files.append(subtitle)
-        elif language in candidates:
+        elif language == "pt":
             priority = sidecar_priority_token(subtitle.name, base_name)
-            candidates[language].append((-1 if priority < 0 else priority, subtitle))
-        else:
-            other_files.append(subtitle)
+            candidates.append((-1 if priority < 0 else priority, subtitle))
+        # Qualquer outro idioma (inclusive EN explicito ou .srt sem idioma): ignorado.
 
-    for language, ranked in candidates.items():
-        if language in covered_languages:
-            print(f"  -> Keeping embedded {language} subtitle over sidecars")
-            continue
-        if not ranked:
-            continue
-        ranked.sort(key=lambda item: (item[0], str(item[1])))
-        _, winner = ranked[0]
-        suffix = f".{language}.default" if language == "pt" else f".{language}"
-        target = destination / f"{base_name}{suffix}.srt"
+    if "pt" in covered_languages:
+        if candidates:
+            print("  -> Keeping embedded PT subtitle over sidecars")
+    elif candidates:
+        candidates.sort(key=lambda item: (item[0], str(item[1])))
+        _, winner = candidates[0]
+        target = destination / f"{base_name}.pt.default.srt"
         if not target.exists():
             shutil.copy2(winner, target)
             print(f"  -> Copied external subtitle: {winner.name} -> {target.name}")
-        for _, loser in ranked[1:]:
+        for _, loser in candidates[1:]:
             print(f"  -> Skipped duplicate {loser.name} (kept {winner.name})")
 
-    for subtitle in forced_files + other_files:
+    for subtitle in forced_files:
         target = destination / subtitle.name
         if not target.exists():
             shutil.copy2(subtitle, target)
@@ -753,14 +763,12 @@ def is_allowed_subtitle_name(name: str, base_name: str) -> bool:
     lowered_name = relative_name.lower()
     if re.search(r"(?i)(^|[._-])(?:forced|forçad[aá])(?=$|[._-])", lowered_name):
         return True
-    # Sidecars já conformes ao padrão (<nome>.<lang>.default.srt) devem ser preservados.
+    # Sidecars já conformes ao padrão (<nome>.pt.default.srt) devem ser preservados.
     if re.search(r"(?i)(^|[._-])(?:default)(?=$|[._-])", lowered_name):
         return True
-    # Apenas PT/EN interessam em sidecars .srt; qualquer outro idioma é ignorado.
-    pt_en_tokens = re.compile(
-        r"(?<![a-z])(?:pt(?:[-_][a-z]{2})?|por|pob|portuguese|en(?:[-_][a-z]{2})?|eng|english)(?![a-z])"
-    )
-    return bool(pt_en_tokens.search(lowered_name))
+    # Apenas PT interessa como legenda principal; qualquer outro idioma é ignorado.
+    pt_tokens = re.compile(r"(?<![a-z])(?:pt(?:[-_][a-z]{2})?|por|pob|portuguese)(?![a-z])")
+    return bool(pt_tokens.search(lowered_name))
 
 
 def build_video_args(video: dict[str, Any], crf: int, encoder: str = "libx264", animation: bool = False) -> list[str]:
