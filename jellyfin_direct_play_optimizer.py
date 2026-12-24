@@ -461,6 +461,34 @@ def select_portuguese_stream(streams: list[dict[str, Any]]) -> dict[str, Any] | 
     return None
 
 
+# Termos que marcam uma legenda como variante acessivel (nao a principal).
+ACCESSIBILITY_TERMS = ("sdh", "cc", "captions", "hohe", "hi ", "hearing", "vostfr")
+
+
+def is_sdh(stream: dict[str, Any]) -> bool:
+    title = stream_title(stream).lower()
+    if any(term in title for term in ACCESSIBILITY_TERMS):
+        return True
+    return stream.get("disposition", {}).get("captions") == 1
+
+
+def select_main_stream(streams: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Escolhe UMA trilha 'principal' entre varias do mesmo idioma.
+
+    Ordem de preferencia:
+      1. nao-SDH (a legenda padrao vence a variante de acessibilidade);
+      2. marcada como default no container (disposition.default == 1);
+      3. primeira no arquivo (desempate estavel).
+    Retorna None se a lista estiver vazia.
+    """
+    if not streams:
+        return None
+    non_sdh = [s for s in streams if not is_sdh(s)]
+    pool = non_sdh or streams
+    default = next((s for s in pool if is_default(s)), None)
+    return default or pool[0]
+
+
 SIDECAR_FLAGS = {"forced", "forcada", "forçada", "foreign", "default", "sdh", "cc", "hi"}
 
 
@@ -529,9 +557,11 @@ def extract_subtitles(
 ) -> set[str]:
     """Extrai as trilhas de texto PT/EN/forced para o destino.
 
-    Retorna os idiomas cobertos por extração ("pt"/"en"), que têm precedência sobre
-    sidecars do disco no mesmo idioma. A sincronização NÃO acontece aqui — ela é feita
-    uma única vez sobre todos os sidecars do destino (sync_destination_subtitles).
+    Politica: UMA legenda principal por idioma (pt/en), preferindo a nao-SDH; trilhas
+    FORCED sao sempre extraidas a mais. Retorna os idiomas cobertos por extracao
+    ("pt"/"en"), que tem precedencia sobre sidecars do disco no mesmo idioma. A
+    sincronizacao NAO acontece aqui - ela e feita uma unica vez sobre todos os sidecars
+    do destino (sync_destination_subtitles).
     """
     text_streams = [
         stream
@@ -539,23 +569,32 @@ def extract_subtitles(
         if str(stream.get("codec_name", "")).lower() in TEXT_SUBTITLE_CODECS
         and (is_portuguese(stream) or is_english(stream) or is_forced(stream))
     ]
-    # Prioridade PT: extrai só a variante preferida; as demais variantes PT ficam de fora
-    # (não são rejeitadas como inválidas — apenas não duplicadas na saída).
-    pt_candidates = [stream for stream in text_streams if is_portuguese(stream)]
-    if len(pt_candidates) > 1:
-        chosen = select_portuguese_stream(pt_candidates)
-        text_streams = [
-            stream
-            for stream in text_streams
-            if not is_portuguese(stream) or stream is chosen
-        ]
-    # A trilha PT não-forçada recebe a flag .default (receita do guia de legendas PT-BR).
+    # Forcadas sao sempre extraidas (utilidade propria); o limite de 1-por-idioma vale
+    # apenas para as trilhas nao-forcadas.
+    forced_streams = [stream for stream in text_streams if is_forced(stream)]
+    main_pool = [stream for stream in text_streams if not is_forced(stream)]
+
+    # Mantem UMA trilha principal por idioma (pt/en): preferindo a nao-SDH. Para PT a
+    # escolha respeita PORTUGUESE_PRIORITY (pt-br > pt-pt > ...); para EN usa o criterio
+    # generico (default do container > primeira). As demais variantes do mesmo idioma ficam
+    # de fora (nao viram .srt duplicados).
+    chosen: list[dict[str, Any]] = []
+    pt_candidates = [stream for stream in main_pool if is_portuguese(stream)]
+    if pt_candidates:
+        chosen.append(select_portuguese_stream(pt_candidates) or pt_candidates[0])
+    en_candidates = [stream for stream in main_pool if is_english(stream) and not is_portuguese(stream)]
+    if en_candidates:
+        chosen.append(select_main_stream(en_candidates))
+    # Trilhas sem idioma reconhecido (nem PT nem EN) que nao sejam forcadas: descarta.
+    selected = chosen + forced_streams
+
+    # A trilha PT nao-forcada recebe a flag .default (receita do guia de legendas PT-BR).
     pt_main = next(
-        (stream for stream in text_streams if is_portuguese(stream) and not is_forced(stream)),
+        (stream for stream in chosen if is_portuguese(stream)),
         None,
     )
     covered_languages: set[str] = set()
-    for index, stream in enumerate(text_streams):
+    for index, stream in enumerate(selected):
         suffix = subtitle_suffix(stream, mark_default=stream is pt_main)
         target = destination / f"{base_name}{suffix}.srt"
         if target.exists():

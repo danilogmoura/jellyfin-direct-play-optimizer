@@ -57,7 +57,7 @@ For every video found recursively under the root folder:
    - **Remux** — swaps the container only, no re-encoding.
    - **Copy video + convert audio** — reuses the video, adjusts only the audio.
    - **Full re-encode** — when nothing is compatible.
-4. Extracts compatible subtitles (PT/EN/forced) into external `.srt` files.
+4. Extracts compatible subtitles into external `.srt` files — **one main track per language** (PT/EN), preferring the non-SDH version; forced tracks are always extracted in addition.
 5. Copies external subtitles already present in the source folder.
 6. Produces a Direct Play–friendly MP4, **preserving chapters** (with their titles) and clearing the container/stream title tags.
 7. Validates the output before accepting it (container, codecs, resolution, HDR, etc.).

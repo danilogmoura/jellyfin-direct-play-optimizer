@@ -137,6 +137,27 @@ class ExtractSubtitlesTests(unittest.TestCase):
         self.assertEqual(covered, set())
         self.assertEqual(list(self.dest.iterdir()), [])
 
+    def test_only_one_english_kept_prefers_non_sdh(self):
+        # Duas trilhas EN: 'English' e 'English [SDH]'. Deve sair SO a nao-SDH.
+        streams = [
+            make_stream(1, "subrip", "eng", title="English [SDH]"),
+            make_stream(2, "subrip", "eng", title="English"),
+        ]
+        opt.extract_subtitles(self.source, self.dest, "movie", streams)
+        produced = sorted(p.name for p in self.dest.iterdir())
+        self.assertEqual(produced, ["movie.en.srt"])
+
+    def test_forced_still_extracted_beside_main_per_language(self):
+        # Uma principal EN + uma forced EN: ambas saem (forced e independente do limite).
+        streams = [
+            make_stream(1, "subrip", "eng", title="English"),
+            make_stream(2, "subrip", "eng", title="Forced", forced=True),
+        ]
+        opt.extract_subtitles(self.source, self.dest, "movie", streams)
+        produced = sorted(p.name for p in self.dest.iterdir())
+        self.assertIn("movie.en.srt", produced)
+        self.assertTrue(any(".forced." in name for name in produced))
+
 
 class CopyExternalSubtitlesTests(unittest.TestCase):
     def setUp(self):
@@ -199,6 +220,23 @@ class CopyExternalSubtitlesTests(unittest.TestCase):
         opt.copy_external_subtitles(self.source, self.dest, "movie", {"en"})
         self.assertFalse((self.dest / "movie.en.srt").exists())
         self.assertTrue((self.dest / "movie.pt.default.srt").is_file())
+
+    def test_two_en_sidecars_keeps_only_one(self):
+        # Paridade com o caminho embutido: dois sidecars EN -> so UM .en.srt no destino.
+        self._sidecar("movie.en.srt", "A")
+        self._sidecar("movie.en-US.srt", "B")
+        opt.copy_external_subtitles(self.source, self.dest, "movie", set())
+        produced = sorted(p.name for p in self.dest.iterdir())
+        self.assertEqual(produced, ["movie.en.srt"])
+
+    def test_multiple_forced_sidecars_all_copied(self):
+        # Forced nao obedece ao limite de 1/idioma: todas as forcadas devem ser copiadas.
+        self._sidecar("movie.en.forced.srt", "f1")
+        self._sidecar("movie.pt.forced.srt", "f2")
+        opt.copy_external_subtitles(self.source, self.dest, "movie", set())
+        produced = sorted(p.name for p in self.dest.iterdir())
+        self.assertIn("movie.en.forced.srt", produced)
+        self.assertIn("movie.pt.forced.srt", produced)
 
 
 class ParseSidecarNameTests(unittest.TestCase):
